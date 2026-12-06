@@ -1,0 +1,25 @@
+# Default profile targets the "paris" EVM so the bytecode deploys on any chain,
+# including ones that have not shipped Shanghai (PUSH0) or Cancun (MCOPY/TSTORE).
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["node_modules"]
+optimizer = true
+optimizer_runs = 200
+evm_version = "paris"
+ignored_warnings_from = ["node_modules"]
+fs_permissions = [
+  { access = "read", path = "./node_modules" },
+  { access = "read", path = "./config" },
+  { access = "read", path = "./out" },
+]
+
+[profile.default.fuzz]
+runs = 256
+
+# Same contracts on a Cancun EVM. Needed to run the Uniswap V4 tests, because the
+# real PoolManager uses transient storage:  FOUNDRY_PROFILE=latest forge test
+[profile.latest]
+evm_version = "cancun"

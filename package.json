@@ -1,0 +1,25 @@
+{
+  "name": "flashaggregator",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Universal multi-venue flash-loan borrower: one core contract, one adapter per lending protocol.",
+  "license": "MIT",
+  "scripts": {
+    "forge": "node node_modules/@foundry-rs/forge/bin.mjs",
+    "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
+    "test": "node node_modules/@foundry-rs/forge/bin.mjs test",
+    "test:all": "FOUNDRY_PROFILE=latest node node_modules/@foundry-rs/forge/bin.mjs test"
+  },
+  "devDependencies": {
+    "@aave/core-v3": "^1.19.3",
+    "@balancer-labs/v2-deployments": "^3.2.0",
+    "@balancer-labs/v2-interfaces": "^0.4.0",
+    "@balancer-labs/v3-interfaces": "^1.0.0",
+    "@foundry-rs/anvil": "^1.7.1",
+    "@foundry-rs/forge": "^1.7.1",
+    "@morpho-org/morpho-blue": "^1.0.0",
+    "@uniswap/v2-core": "^1.0.1",
+    "@uniswap/v3-core": "^1.0.1",
+    "@uniswap/v4-core": "^1.0.2"
+  }
+}
