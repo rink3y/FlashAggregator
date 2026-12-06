@@ -60,6 +60,48 @@ contract MockSolidlyFactoryV1 {
     }
 }
 
+/// Equalizer: the fee per pair, as a fraction of 1e18. Its getFee(stable) is a
+/// different number altogether and must not be mistaken for basis points.
+contract MockEqualizerFactory {
+    mapping(address => bool) public isPair;
+    uint256 public realFee = 166666666666667; // 1/6000
+
+    function createPair(address token0, address token1, bool stable) external returns (address pool) {
+        pool = address(new MockSolidlyPool(token0, token1, stable));
+        isPair[pool] = true;
+    }
+
+    function getRealFee(address) external view returns (uint256) {
+        return realFee;
+    }
+
+    function setRealFee(uint256 fee) external {
+        realFee = fee;
+    }
+
+    function getFee(bool) external pure returns (uint256) {
+        return 12500000000000000;
+    }
+}
+
+/// Ramses: recognisable by pairFee(pair).
+contract MockRamsesFactory {
+    mapping(address => bool) public isPair;
+
+    function createPair(address token0, address token1, bool stable) external returns (address pool) {
+        pool = address(new MockSolidlyPool(token0, token1, stable));
+        isPair[pool] = true;
+    }
+
+    function pairFee(address) external pure returns (uint256) {
+        return 30;
+    }
+
+    function getFee(bool) external pure returns (uint256) {
+        return 30;
+    }
+}
+
 interface ISolidlyCallee {
     function hook(address sender, uint256 amount0, uint256 amount1, bytes calldata data) external;
 }
@@ -115,9 +157,9 @@ contract MockSolidlyPool {
         require(in0 > 0 || in1 > 0, "InsufficientInputAmount");
 
         // fees leave the pool before the curve is checked
-        uint256 fee = _fee();
-        if (in0 > 0) IToken20(token0).transfer(poolFees, (in0 * fee) / 10_000);
-        if (in1 > 0) IToken20(token1).transfer(poolFees, (in1 * fee) / 10_000);
+        (uint256 fee, uint256 one) = _fee();
+        if (in0 > 0) IToken20(token0).transfer(poolFees, (in0 * fee) / one);
+        if (in1 > 0) IToken20(token1).transfer(poolFees, (in1 * fee) / one);
         b0 = IToken20(token0).balanceOf(address(this));
         b1 = IToken20(token1).balanceOf(address(this));
         require(_k(b0, b1) >= _k(r0, r1), "K");
@@ -127,11 +169,16 @@ contract MockSolidlyPool {
         _locked = false;
     }
 
-    function _fee() private view returns (uint256) {
+    function _fee() private view returns (uint256 fee, uint256 one) {
+        one = 10_000;
         (bool ok, bytes memory ret) = _factory.staticcall(abi.encodeWithSignature("getFee(address,bool)", address(this), stable));
+        if (!ok) {
+            (ok, ret) = _factory.staticcall(abi.encodeWithSignature("getRealFee(address)", address(this)));
+            if (ok) one = 1e18;
+        }
         if (!ok) (ok, ret) = _factory.staticcall(abi.encodeWithSignature("getFee(bool)", stable));
         require(ok, "no fee");
-        return abi.decode(ret, (uint256));
+        fee = abi.decode(ret, (uint256));
     }
 
     function _k(uint256 x, uint256 y) private view returns (uint256) {
@@ -260,5 +307,164 @@ contract MockInfinityVault {
         if (before == 0 && next != 0) ++_unsettled;
         if (before != 0 && next == 0) --_unsettled;
         _delta[who][currency] = next;
+    }
+}
+
+/// Algebra Integral: the pool has fee(), and flash loans cost a flat 0.01%
+/// whatever the swap fee is.
+contract MockAlgebraIntegralPool is MockAlgebraPool {
+    constructor(address token0_, address token1_) MockAlgebraPool(token0_, token1_) {
+        fixedFlashFee = 100;
+    }
+
+    function fee() external view returns (uint16) {
+        return currentFee;
+    }
+}
+
+// =============================================================================
+// A Uniswap V3 fork whose fee moves (Slipstream, Shadow): flash() charges
+// whatever fee() says at that moment.
+// =============================================================================
+
+interface IV3FlashCallee {
+    function uniswapV3FlashCallback(uint256 fee0, uint256 fee1, bytes calldata data) external;
+}
+
+contract MockDynamicFeeV3Pool {
+    address public immutable token0;
+    address public immutable token1;
+    uint128 public liquidity = 1e18;
+    uint24 public fee = 300;
+
+    constructor(address token0_, address token1_) {
+        token0 = token0_;
+        token1 = token1_;
+    }
+
+    function setFee(uint24 fee_) external {
+        fee = fee_;
+    }
+
+    function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external {
+        uint256 fee0 = (amount0 * fee + 999_999) / 1_000_000;
+        uint256 fee1 = (amount1 * fee + 999_999) / 1_000_000;
+        uint256 before0 = IToken20(token0).balanceOf(address(this));
+        uint256 before1 = IToken20(token1).balanceOf(address(this));
+        if (amount0 > 0) IToken20(token0).transfer(recipient, amount0);
+        if (amount1 > 0) IToken20(token1).transfer(recipient, amount1);
+        IV3FlashCallee(msg.sender).uniswapV3FlashCallback(fee0, fee1, data);
+        require(IToken20(token0).balanceOf(address(this)) >= before0 + fee0, "F0");
+        require(IToken20(token1).balanceOf(address(this)) >= before1 + fee1, "F1");
+    }
+}
+
+// =============================================================================
+// Euler V2 vault: flashLoan(amount, data) -> onFlashLoan(data), free.
+// =============================================================================
+
+contract MockEulerVault {
+    address public immutable asset;
+    address public hookTarget;
+    uint32 public hookedOps;
+
+    error E_FlashLoanNotRepaid();
+    error E_OperationDisabled();
+
+    constructor(address asset_) {
+        asset = asset_;
+    }
+
+    function cash() external view returns (uint256) {
+        return IToken20(asset).balanceOf(address(this));
+    }
+
+    function hookConfig() external view returns (address, uint32) {
+        return (hookTarget, hookedOps);
+    }
+
+    function setHookConfig(address target, uint32 ops) external {
+        hookTarget = target;
+        hookedOps = ops;
+    }
+
+    function flashLoan(uint256 amount, bytes calldata data) external {
+        if ((hookedOps & (1 << 12)) != 0) revert E_OperationDisabled();
+        uint256 before = IToken20(asset).balanceOf(address(this));
+        (bool ok,) = asset.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, amount));
+        require(ok, "vault: transfer failed");
+        (ok,) = msg.sender.call(abi.encodeWithSignature("onFlashLoan(bytes)", data));
+        if (!ok) {
+            assembly {
+                returndatacopy(0, 0, returndatasize())
+                revert(0, returndatasize())
+            }
+        }
+        if (IToken20(asset).balanceOf(address(this)) < before) revert E_FlashLoanNotRepaid();
+    }
+}
+
+// =============================================================================
+// Bancor V3: the network lends out of a separate vault, and takes the money
+// back into itself before passing it on. Its fee comes from a settings contract.
+// =============================================================================
+
+contract MockBancorVault {
+    address public network;
+
+    function setNetwork(address network_) external {
+        network = network_;
+    }
+
+    function withdrawFunds(address token, address to, uint256 amount) external {
+        require(msg.sender == network, "vault: only the network");
+        (bool ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        require(ok, "vault: transfer failed");
+    }
+}
+
+contract MockBancorSettings {
+    mapping(address => uint32) public flashLoanFeePPM;
+    mapping(address => bool) public isTokenWhitelisted;
+
+    function setFlashLoanFeePPM(address token, uint32 ppm) external {
+        flashLoanFeePPM[token] = ppm;
+    }
+
+    function whitelist(address token, bool on) external {
+        isTokenWhitelisted[token] = on;
+    }
+}
+
+contract MockBancorNetwork {
+    MockBancorVault public immutable masterVault;
+    MockBancorSettings public immutable settings;
+
+    error NotWhitelisted();
+    error InsufficientFlashLoanReturn();
+
+    constructor(MockBancorVault vault_, MockBancorSettings settings_) {
+        masterVault = vault_;
+        settings = settings_;
+    }
+
+    function flashLoan(address token, uint256 amount, address recipient, bytes calldata data) external {
+        if (!settings.isTokenWhitelisted(token)) revert NotWhitelisted();
+        uint256 fee = (amount * settings.flashLoanFeePPM(token)) / 1_000_000; // rounds down
+        uint256 before = IToken20(token).balanceOf(address(this));
+        masterVault.withdrawFunds(token, recipient, amount);
+        (bool ok,) = recipient.call(
+            abi.encodeWithSignature("onFlashLoan(address,address,uint256,uint256,bytes)", msg.sender, token, amount, fee, data)
+        );
+        if (!ok) {
+            assembly {
+                returndatacopy(0, 0, returndatasize())
+                revert(0, returndatasize())
+            }
+        }
+        uint256 returned = IToken20(token).balanceOf(address(this)) - before;
+        if (returned < amount + fee) revert InsufficientFlashLoanReturn();
+        (ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, address(masterVault), returned));
+        require(ok, "network: transfer failed");
     }
 }

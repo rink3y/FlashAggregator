@@ -12,13 +12,17 @@ interface IV3Pool {
     function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external;
 }
 
-/// Uniswap V3 and forks that kept flash() (Pancake V3, ...).
+/// Uniswap V3 and forks that kept flash() (Pancake V3, Aerodrome and Velodrome
+/// Slipstream, Ramses / Shadow concentrated pools, ...).
 ///
 /// lender = the pool.
-/// param  = 0 when you add the source: the fee is read from the pool.
+/// param  = 0 when you add the source: the fee is what the pool's fee() says,
+///          read for every loan. On Uniswap it never changes; on forks such as
+///          Slipstream it moves from minute to minute.
 ///          Non-zero overrides it, in parts-per-million, for a fork whose flash
 ///          fee is not what fee() returns.
-///          Stored as: bits 0-23 fee ppm, bit 24 "token is token0".
+///          Stored as: bits 0-23 fixed fee ppm (0 = read it live),
+///          bit 24 "token is token0".
 contract UniswapV3Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -31,9 +35,8 @@ contract UniswapV3Adapter is BaseAdapter {
         _requireContract(pool);
         uint96 fee = param;
         if (fee == 0) {
-            try IV3Pool(pool).fee() returns (uint24 f) {
-                fee = f;
-            } catch {
+            try IV3Pool(pool).fee() returns (uint24) {}
+            catch {
                 revert BadSource(pool, "not a V3 pool");
             }
         }
@@ -56,12 +59,17 @@ contract UniswapV3Adapter is BaseAdapter {
     {
         if (IV3Pool(pool).liquidity() == 0) return (0, 0);
         available = (token.balanceOf(pool) * 999) / 1000;
-        rate = uint256(param & 0xFFFFFF) * 1e12;
+        rate = _fee(pool, param) * 1e12;
     }
 
     /// fee = ceil(amount * fee / 1e6) — the rounding the pool uses.
-    function feeOn(address, address, uint96 param, uint256 amount) external pure returns (uint256) {
-        return (amount * (param & 0xFFFFFF) + PPM - 1) / PPM;
+    function feeOn(address pool, address, uint96 param, uint256 amount) external view returns (uint256) {
+        return (amount * _fee(pool, param) + PPM - 1) / PPM;
+    }
+
+    function _fee(address pool, uint96 param) private view returns (uint256 fee) {
+        fee = param & 0xFFFFFF;
+        if (fee == 0) fee = IV3Pool(pool).fee();
     }
 
     function _borrow(address pool, address, uint96 param, uint256 amount, bytes memory data) internal override {

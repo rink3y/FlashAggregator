@@ -39,7 +39,12 @@ contract DeployTest is Test {
         for (uint256 i; i < 3; ++i) assertEq(w2[i].param & 0xFFFFFF, 3000, "V2 default 0.30%");
         for (uint256 i; i < 4; ++i) {
             assertEq(w2[3 + i].lender, pools[i]);
-            assertEq(w2[3 + i].param & 0xFFFFFF, fees[i], "V3 fee read from the pool");
+            assertEq(w2[3 + i].param & 0xFFFFFF, 0, "V3: no fixed fee stored");
+            (bool ok, bytes memory ret) = w2[3 + i].adapter.staticcall(
+                abi.encodeWithSignature("feeOn(address,address,uint96,uint256)", pools[i], WETH2, w2[3 + i].param, 1_000_000)
+            );
+            assertTrue(ok);
+            assertEq(abi.decode(ret, (uint256)), fees[i], "V3 fee read from the pool");
             assertTrue(w2[3 + i].adapter != w2[0].adapter, "V3 pools use the V3 adapter");
         }
     }

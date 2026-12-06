@@ -9,7 +9,7 @@
     "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
     "test": "node node_modules/@foundry-rs/forge/bin.mjs test",
     "test:all": "FOUNDRY_PROFILE=latest node node_modules/@foundry-rs/forge/bin.mjs test",
-    "test:fork": "FOUNDRY_PROFILE=latest ETH_RPC_URL=${ETH_RPC_URL:-https://ethereum-rpc.publicnode.com} BASE_RPC_URL=${BASE_RPC_URL:-https://base-rpc.publicnode.com} OPTIMISM_RPC_URL=${OPTIMISM_RPC_URL:-https://optimism-rpc.publicnode.com} BSC_RPC_URL=${BSC_RPC_URL:-https://bsc-rpc.publicnode.com} POLYGON_RPC_URL=${POLYGON_RPC_URL:-https://polygon-bor-rpc.publicnode.com} ARBITRUM_RPC_URL=${ARBITRUM_RPC_URL:-https://arbitrum-one-rpc.publicnode.com} node node_modules/@foundry-rs/forge/bin.mjs test --match-path 'test/fork/*'"
+    "test:fork": "FOUNDRY_PROFILE=latest ETH_RPC_URL=${ETH_RPC_URL:-https://ethereum-rpc.publicnode.com} BASE_RPC_URL=${BASE_RPC_URL:-https://base-rpc.publicnode.com} OPTIMISM_RPC_URL=${OPTIMISM_RPC_URL:-https://optimism-rpc.publicnode.com} BSC_RPC_URL=${BSC_RPC_URL:-https://bsc-rpc.publicnode.com} POLYGON_RPC_URL=${POLYGON_RPC_URL:-https://polygon-bor-rpc.publicnode.com} ARBITRUM_RPC_URL=${ARBITRUM_RPC_URL:-https://arbitrum-one-rpc.publicnode.com} SONIC_RPC_URL=${SONIC_RPC_URL:-https://sonic-rpc.publicnode.com} node node_modules/@foundry-rs/forge/bin.mjs test --match-path 'test/fork/*'"
   },
   "devDependencies": {
     "@aave/core-v3": "^1.19.3",

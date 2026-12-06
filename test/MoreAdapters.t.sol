@@ -7,6 +7,8 @@ import {BaseAdapter} from "../src/adapters/BaseAdapter.sol";
 import {AlgebraAdapter} from "../src/adapters/AlgebraAdapter.sol";
 import {SolidlyAdapter} from "../src/adapters/SolidlyAdapter.sol";
 import {PancakeInfinityAdapter} from "../src/adapters/PancakeInfinityAdapter.sol";
+import {EulerV2Adapter} from "../src/adapters/EulerV2Adapter.sol";
+import {BancorV3Adapter} from "../src/adapters/BancorV3Adapter.sol";
 import {MockERC20} from "./mocks/Tokens.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {ScriptedStrategy} from "./mocks/Attackers.sol";
@@ -15,7 +17,15 @@ import {
     MockSolidlyFactoryV1,
     MockSolidlyPool,
     MockAlgebraPool,
-    MockInfinityVault
+    MockAlgebraIntegralPool,
+    MockInfinityVault,
+    MockEqualizerFactory,
+    MockRamsesFactory,
+    MockDynamicFeeV3Pool,
+    MockEulerVault,
+    MockBancorVault,
+    MockBancorSettings,
+    MockBancorNetwork
 } from "./mocks/MoreLenders.sol";
 
 /// The Solidly, Algebra and PancakeSwap Infinity adapters against local models
@@ -260,6 +270,144 @@ contract MoreAdaptersTest is Base {
         );
         agg.addSource(token, address(infinity), address(usdc), 0);
         vm.stopPrank();
+    }
+
+    // =========================================================================
+    // Newer versions and other variants
+    // =========================================================================
+
+    /// A Uniswap V3 fork whose fee moves (Slipstream, Shadow): the V3 adapter
+    /// asks the pool for every loan.
+    function test_uniswapV3_feeIsReadForEveryLoan() public {
+        MockDynamicFeeV3Pool pool = new MockDynamicFeeV3Pool(token, address(other));
+        usdc.mint(address(pool), 1_000_000e6);
+        _addV3(token, address(pool));
+        assertEq(_loan(100_000e6), 30e6); // 300 ppm
+        pool.setFee(216);
+        assertEq(_loan(1_000_003), 217);
+        pool.setFee(20_000);
+        assertEq(_loan(100_000e6), 2000e6);
+
+        // a fixed fee can still be forced, and a too-low one fails safely
+        vm.prank(owner);
+        agg.removeSource(token, address(pool));
+        _add(address(v3), address(pool), 500);
+        _fundStrategy(token, 2000e6);
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.FeeTooHigh.selector, 2000e6, 50e6));
+        agg.borrow(token, 100_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+    }
+
+    /// Algebra Integral: recognised by its fee(), charged its flat 0.01%
+    /// whatever the swap fee is doing.
+    function test_algebra_integralIsRecognised() public {
+        MockAlgebraIntegralPool pool = new MockAlgebraIntegralPool(token, address(other));
+        usdc.mint(address(pool), 1_000_000e6);
+        pool.setFee(3060);
+        _add(address(algebra), address(pool), 0);
+        assertEq(_loan(100_000e6), 10e6);
+        pool.setFee(15);
+        assertEq(_loan(100_000e6), 10e6);
+        assertEq(_loan(1_000_003), 101);
+    }
+
+    function test_solidly_equalizerStyleFee() public {
+        MockEqualizerFactory eqFactory = new MockEqualizerFactory();
+        SolidlyAdapter eq = new SolidlyAdapter(address(agg), address(eqFactory));
+        MockSolidlyPool pool = MockSolidlyPool(eqFactory.createPair(token, address(other), false));
+        usdc.mint(address(pool), 1_000_000e6);
+        other.mint(address(pool), 1e24);
+        pool.sync();
+        _add(address(eq), address(pool), 0);
+
+        assertEq(_loan(600_000e6), 100_016_670); // 1/6000 of what comes back
+        eqFactory.setRealFee(3e15); // 0.3%
+        assertEq(_loan(99_700e6), 300e6);
+        assertGe(usdc.balanceOf(address(pool)), 1_000_000e6);
+    }
+
+    function test_solidly_ramsesStyleIsRefused() public {
+        MockRamsesFactory ramses = new MockRamsesFactory();
+        SolidlyAdapter adapter = new SolidlyAdapter(address(agg), address(ramses));
+        address pool = ramses.createPair(token, address(other), false);
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.BadSource.selector, pool, "Ramses-style pairs are not supported"));
+        vm.prank(owner);
+        agg.addSource(token, address(adapter), pool, 0);
+    }
+
+    function test_eulerV2() public {
+        EulerV2Adapter euler = new EulerV2Adapter(address(agg));
+        MockEulerVault vault = new MockEulerVault(token);
+        MockEulerVault usdtVault = new MockEulerVault(address(usdt));
+        usdc.mint(address(vault), 3_000_000e6);
+        usdt.mint(address(usdtVault), 1_000_000e6);
+        _add(address(euler), address(vault), 0);
+        vm.prank(owner);
+        agg.addSource(address(usdt), address(euler), address(usdtVault), 0);
+
+        assertEq(agg.available(token), 3_000_000e6);
+        assertEq(_loan(3_000_000e6), 0);
+        assertEq(_loan(1), 0);
+        assertEq(usdc.balanceOf(address(vault)), 3_000_000e6);
+        assertEq(usdc.balanceOf(address(euler)), 0);
+        agg.borrow(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        assertEq(usdt.balanceOf(address(usdtVault)), 1_000_000e6);
+
+        // flash loans switched off by the vault's governor
+        vault.setHookConfig(address(0), 1 << 12);
+        assertEq(agg.available(token), 0);
+        vault.setHookConfig(address(0), (1 << 6) | (1 << 2)); // other operations hooked: still lends
+        assertEq(agg.available(token), 3_000_000e6);
+
+        vm.startPrank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(BaseAdapter.BadSource.selector, address(usdtVault), "vault does not hold this token")
+        );
+        agg.addSource(token, address(euler), address(usdtVault), 0);
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.BadSource.selector, address(usdc), "not an Euler V2 vault"));
+        agg.addSource(token, address(euler), address(usdc), 0);
+        vm.stopPrank();
+
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this)));
+        euler.onFlashLoan(abi.encode(token, uint256(1), uint256(0), bytes("")));
+    }
+
+    function test_bancorV3() public {
+        MockBancorVault vault = new MockBancorVault();
+        MockBancorSettings settings = new MockBancorSettings();
+        MockBancorNetwork network = new MockBancorNetwork(vault, settings);
+        vault.setNetwork(address(network));
+        settings.whitelist(token, true);
+        settings.whitelist(address(usdt), true);
+        usdc.mint(address(vault), 2_000_000e6);
+        usdt.mint(address(vault), 1_000_000e6);
+        BancorV3Adapter bancor = new BancorV3Adapter(address(agg), address(network), address(vault), address(settings));
+        _add(address(bancor), address(network), 0);
+        vm.prank(owner);
+        agg.addSource(address(usdt), address(bancor), address(network), 0);
+
+        assertEq(agg.available(token), 2_000_000e6);
+        assertEq(_loan(2_000_000e6), 0);
+        settings.setFlashLoanFeePPM(token, 900);
+        assertEq(_loan(1_000_003), 900); // rounds down
+        assertEq(_loan(1111), 0);
+        assertEq(_loan(1_000_000e6), 900e6);
+        assertEq(usdc.balanceOf(address(vault)), 2_000_000e6 + 900 + 900e6, "everything is back in the vault");
+        assertEq(usdc.balanceOf(address(network)), 0);
+        assertEq(usdc.balanceOf(address(bancor)), 0);
+        agg.borrow(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        assertEq(usdt.balanceOf(address(vault)), 1_000_000e6);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(BaseAdapter.BadSource.selector, address(vault), "not this adapter's Bancor network")
+        );
+        vm.prank(owner);
+        agg.addSource(address(weth1), address(bancor), address(vault), 0);
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this)));
+        bancor.onFlashLoan(address(this), token, 1, 0, abi.encode(token, uint256(1), uint256(0), bytes("")));
+        // the real network, asked by a stranger to lend to the adapter
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(network)));
+        network.flashLoan(token, 1000e6, address(bancor), abi.encode(token, uint256(1000e6), uint256(0), bytes("")));
+        assertEq(usdc.balanceOf(address(vault)), 2_000_000e6 + 900 + 900e6);
     }
 
     // =========================================================================

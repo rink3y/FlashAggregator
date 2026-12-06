@@ -11,17 +11,18 @@ interface IAlgebraPool {
     function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external;
 }
 
-/// Algebra pools (QuickSwap V3, Thena Fusion, Camelot V3, ...). They look like
-/// Uniswap V3 pools but have no fixed fee tier: the swap fee moves with the
-/// market, and what a flash loan costs depends on the deployment.
+/// Algebra pools (QuickSwap V3, Thena Fusion, Camelot V3 and V4, SwapX, ...).
+/// They look like Uniswap V3 pools but have no fixed fee tier: the swap fee
+/// moves with the market, and what a flash loan costs depends on the version.
 ///
 /// lender = the pool.
-/// param  = 0 when you add the source: the pool charges its current swap fee on
-///          flash loans (QuickSwap V3, Thena Fusion). It is read from the pool
-///          for every loan.
-///          Non-zero: the pool charges a fixed flash fee, in parts-per-million
-///          (Camelot V3: 100).
-///          Stored as: bits 0-23 fixed fee ppm (0 = read it live),
+/// param  = 0 when you add the source: the adapter works it out.
+///            - Algebra Integral (Camelot V4, SwapX, ...): a flat 0.01%.
+///            - Algebra V1 (QuickSwap V3, Thena Fusion): the pool's current
+///              swap fee, read from the pool for every loan.
+///          Non-zero: a fixed flash fee you name, in parts-per-million. Needed
+///          for Camelot V3, a V1 fork that charges a flat 0.01%: use 100.
+///          Stored as: bits 0-23 fixed fee ppm (0 = work it out),
 ///          bit 24 "token is token0".
 ///
 /// If the wrong one is chosen the loan reverts with FeeTooHigh, or pays the
@@ -30,6 +31,7 @@ contract AlgebraAdapter is BaseAdapter {
     using SafeToken for address;
 
     uint256 private constant PPM = 1_000_000;
+    uint256 private constant INTEGRAL_FLASH_FEE = 100;
     uint96 private constant IS_TOKEN0 = 1 << 24;
 
     constructor(address core_) BaseAdapter(core_) {}
@@ -68,7 +70,9 @@ contract AlgebraAdapter is BaseAdapter {
     function _fee(address pool, uint96 param) private view returns (uint256 fee) {
         fee = param & 0xFFFFFF;
         if (fee != 0) return fee;
-        bool ok;
+        // Only Integral pools have fee(); their flash fee is a constant.
+        (bool ok, bytes memory ret) = pool.staticcall(abi.encodeWithSignature("fee()"));
+        if (ok && ret.length == 32) return INTEGRAL_FLASH_FEE;
         (ok, fee) = _liveFee(pool);
         if (!ok) revert BadSource(pool, "pool does not report its fee");
     }

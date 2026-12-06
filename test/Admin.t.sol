@@ -121,7 +121,8 @@ contract AdminTest is Base {
         assertEq(list[0].adapter, address(v2));
         assertEq(list[0].param & 0xFFFFFF, 3000);
         assertEq(list[1].param & 0xFFFFFF, 2500);
-        assertEq(list[2].param & 0xFFFFFF, 500);
+        assertEq(list[2].param & 0xFFFFFF, 0, "V3: no fixed fee stored, it is read from the pool for every loan");
+        assertEq(v3.feeOn(pool, address(usdc), list[2].param, 1_000_000), 500, "0.05%, from the pool");
         assertEq(agg.sourceCount(address(usdc)), 3);
     }
 
