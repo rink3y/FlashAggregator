@@ -69,6 +69,21 @@ contract MockAavePool {
     uint128 public FLASHLOAN_PREMIUM_TOTAL = 5; // 0.05%
     mapping(address => ReserveData) private _reserves;
 
+    // Newer Aave versions keep their own count of each reserve's balance and
+    // flash loans cannot exceed it. Off by default, like older versions.
+    bool public virtualAccounting;
+    mapping(address => uint256) private _virtualBalance;
+
+    function setVirtualBalance(address asset, uint256 amount) external {
+        virtualAccounting = true;
+        _virtualBalance[asset] = amount;
+    }
+
+    function getVirtualUnderlyingBalance(address asset) external view returns (uint128) {
+        require(virtualAccounting);
+        return uint128(_virtualBalance[asset]);
+    }
+
     function setPremium(uint128 bps) external {
         FLASHLOAN_PREMIUM_TOTAL = bps;
     }
@@ -98,6 +113,7 @@ contract MockAavePool {
         uint256 premium = (amount * FLASHLOAN_PREMIUM_TOTAL + 5000) / 10000; // percentMul, half-up
         // cumulateToLiquidityIndex divides the premium by the aToken supply
         require(MockAToken(reserve.aTokenAddress).totalSupply() != 0, "division by zero");
+        if (virtualAccounting) _virtualBalance[asset] -= amount; // panics above the counted balance
         MockAToken(reserve.aTokenAddress).transferUnderlyingTo(receiver, amount);
 
         require(
@@ -106,6 +122,7 @@ contract MockAavePool {
         );
 
         _pull(asset, receiver, reserve.aTokenAddress, amount + premium);
+        if (virtualAccounting) _virtualBalance[asset] += amount + premium;
     }
 
     function _pull(address token, address from, address to, uint256 amount) private {

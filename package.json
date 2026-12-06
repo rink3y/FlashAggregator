@@ -8,7 +8,8 @@
     "forge": "node node_modules/@foundry-rs/forge/bin.mjs",
     "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
     "test": "node node_modules/@foundry-rs/forge/bin.mjs test",
-    "test:all": "FOUNDRY_PROFILE=latest node node_modules/@foundry-rs/forge/bin.mjs test"
+    "test:all": "FOUNDRY_PROFILE=latest node node_modules/@foundry-rs/forge/bin.mjs test",
+    "test:fork": "FOUNDRY_PROFILE=latest ETH_RPC_URL=${ETH_RPC_URL:-https://ethereum-rpc.publicnode.com} node node_modules/@foundry-rs/forge/bin.mjs test --match-path 'test/fork/*'"
   },
   "devDependencies": {
     "@aave/core-v3": "^1.19.3",

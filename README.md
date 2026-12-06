@@ -61,19 +61,20 @@ One loan, step by step:
 
 ## Supported lenders
 
-| Adapter | `lender` is | `param` | Fee | Tested against |
+| Adapter | `lender` is | `param` | Fee | Tested on Ethereum mainnet against |
 |---|---|---|---|---|
-| `UniswapV2Adapter` | the pair | swap fee in ppm, `0` = 3000 (0.30%) | pair fee (0.30% is really 0.3009%) | real V2 bytecode, plus a renamed-callback fork |
-| `UniswapV3Adapter` | the pool | `0` = read from pool; non-zero overrides (ppm) | pool fee | real V3 bytecode, plus a renamed-callback fork |
-| `UniswapV4Adapter` | the PoolManager | `0` | free | real PoolManager bytecode |
-| `BalancerV2Adapter` | the Vault | `0` | protocol flash fee (usually 0) | real Vault bytecode |
-| `MorphoAdapter` | the Morpho contract | `0` | free | real Morpho Blue source |
-| `AaveV3Adapter` | the Pool | `0` | `FLASHLOAN_PREMIUM_TOTAL` | a mock written from Aave's `FlashLoanLogic` |
-| `ERC3156Adapter` | the lender | `0` | `flashFee()` | the reference lender from the EIP |
-| `BalancerV3Adapter` | the Vault | `0` | free | a mock of the Vault's unlock / sendTo / settle |
+| `UniswapV2Adapter` | the pair | swap fee in ppm, `0` = 3000 (0.30%) | pair fee (0.30% is really 0.3009%) | Uniswap V2 and SushiSwap pairs |
+| `UniswapV3Adapter` | the pool | `0` = read from pool; non-zero overrides (ppm) | pool fee | Uniswap V3 pools; a PancakeSwap V3 pool (renamed callback) |
+| `UniswapV4Adapter` | the PoolManager | `0` | free | the PoolManager |
+| `BalancerV2Adapter` | the Vault | `0` | protocol flash fee (usually 0) | the Vault |
+| `BalancerV3Adapter` | the Vault | `0` | free | the Vault |
+| `AaveV3Adapter` | the Pool | `0` | `FLASHLOAN_PREMIUM_TOTAL` | Aave V3 and Spark |
+| `MorphoAdapter` | the Morpho contract | `0` | free | Morpho Blue |
+| `ERC3156Adapter` | the lender | `0` | `flashFee()` | MakerDAO's DAI flash mint |
 
-The last three were not run against the live protocol. **Before trusting any adapter with real
-money on your chain, run one small borrow through it** (or a fork test: `forge test --fork-url <RPC>`).
+Every adapter has been run against the live contracts on a fork of Ethereum mainnet (see
+[Tests](#tests)). Forks of these protocols on other chains can differ in small ways. **Before
+trusting an adapter with real money on your chain, run one small borrow through it there.**
 
 Singletons (V4 PoolManager, Balancer Vault, Aave Pool, Morpho) lend many tokens: add them once per
 token you want to borrow from them.
@@ -102,11 +103,17 @@ npm test
 npm run test:all
 ```
 
+```bash
+npm run test:fork
+```
+
 `npm install` brings Foundry with it; `npm run forge -- <args>` runs it. If you already have Foundry
 installed, plain `forge <args>` does the same.
 
 The first test run uses the `paris` EVM (works on every chain). The second uses Cancun, which the
-real Uniswap V4 PoolManager needs; on `paris` those two tests are skipped.
+real Uniswap V4 PoolManager needs; on `paris` those two tests are skipped. The third runs the
+mainnet tests against Ethereum as it is right now, through a public RPC; set `ETH_RPC_URL` to use
+your own, and `FORK_BLOCK` to pin a block.
 
 ### Deploy
 
@@ -150,7 +157,13 @@ cast send <AGGREGATOR> "addSource(address,address,address,uint96)" <USDC> <BALAN
 ```
 
 Also: `addSources(...)` (batch), `removeSource(token, lender)`, `removeToken(token)`,
-`transferOwnership(newOwner)` + `acceptOwnership()`, `rescue(token, to, amount)`.
+`setMinLiquidity(token, min)`, `transferOwnership(newOwner)` + `acceptOwnership()`,
+`rescue(token, to, amount)`.
+
+`setMinLiquidity(token, min)` makes the aggregator ignore sources of `token` that can lend less than
+`min` right now. Every lender in a loan costs gas, and anyone can send 1 wei to an empty lender to
+make it join a loan. Set it to an amount not worth a lender's gas (for example 1 USDC = `1000000`).
+The default, 0, ignores nothing.
 
 ### Read-only helpers
 
@@ -206,7 +219,11 @@ Things to know:
 - **Native mode uses each lender once**, even one that holds two different WETHs, so the native
   book can be a little smaller than the per-token books added together.
 - **Every extra lender costs gas and call depth.** A loan spread over many small pools is expensive;
-  a strategy that needs a lot of gas should not be run through 15 lenders.
+  a strategy that needs a lot of gas should not be run through 15 lenders. On mainnet, borrowing
+  every registered WETH lender dry (16 lenders) used about 2.4M gas.
+- **Your strategy may use an unlocked lender itself.** While a Uniswap V4 or Balancer V3 loan is
+  open, your strategy can `take` / `sendTo` more from the same contract, as long as it settles what
+  it took. Settling anything on the adapter's behalf makes the lender reject the whole transaction.
 
 ## Add a protocol
 
@@ -234,8 +251,40 @@ Then deploy it with the aggregator's address and `addSource(...)`.
 - `borrowWith` refuses a fee above the caller's ceiling and never touches a skipped lender.
 - Adapters pass everything on within the same call. The one exception is rounding dust: the Aave
   adapter can be left with 1 wei per loan. The owner can recover anything that ends up in an adapter.
+- No approval is left standing after a loan, on the aggregator or on any adapter.
+- Amounts of any size, up to the largest number the EVM holds, fail with a named error and never an
+  arithmetic panic. A source that reports absurd numbers is dropped from the plan.
+- Funds sent to the aggregator or an adapter by anyone (tokens, ETH, ETH forced in with
+  `selfdestruct`) change nothing: they stay put, no borrower can use them to repay, and the owner
+  can recover them.
+- A failed loan leaves no state behind; the next loan works.
 
 The contracts have not had a professional audit.
+
+## Tests
+
+| Suite | Where | What it does |
+|---|---|---|
+| Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and mocks of the rest |
+| Attacks | `test/Attacks.t.sol` | what an account with no special rights can try: forged callbacks through the real lenders, repaying one loan with another, strategies that are not strategies, a lender that calls back twice, a token with transfer hooks, overflow and underflow at every boundary, dust and donation griefing, forced ETH |
+| Invariants | `test/Invariants.t.sol` | random sequences of loans, abuse attempts, donations and forced ETH (7 properties, 3,200 random actions each per run), checking after every action that no lender, adapter or the aggregator lost anything and no forged call ever succeeded |
+| Mainnet | `test/fork/Mainnet.t.sol` | every adapter against the live contracts on Ethereum: 1 wei, an odd amount and the lender's whole balance, for WETH, USDC, USDT and DAI; all lenders of a token emptied in one loan; native ETH; a strategy that really trades; random amounts |
+| Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus what only they allow: taking extra from the unlocked Uniswap V4 PoolManager and Balancer V3 Vault, meddling with their settlement, draining a free lender in the same transaction with its own flash loan, donating to every lender |
+
+What the mainnet tests found, and what was changed:
+
+- **Aave V3 lends less than its aToken holds.** Current Aave counts its own "virtual" balance and
+  reverts with an arithmetic panic above it. The adapter now reports the smallest of the three
+  numbers Aave could mean, so a loan of everything `available()` reports goes through.
+- **The cheapest real lenders are free.** Balancer, Morpho, Uniswap V4 and Maker's flash mint charge
+  nothing, so loans of ordinary size cost only gas (1M USDC, 1M USDT, 1M DAI, 500 WETH: fee 0).
+- **A free lender can be emptied by anyone for the length of one transaction**, with its own flash
+  loan, so a loan started inside that transaction pays the next-cheapest lender instead. The test
+  shows `maxFee` refusing that loan, and an unguarded strategy paying for it: check `initiator` in
+  your strategy, as in the example above.
+
+What the tests do not cover: your own chain and its pools (the forks there may differ from mainnet),
+tokens that take a fee on transfer or rebase, and whatever a professional audit would find.
 
 ## Gas
 
@@ -252,3 +301,11 @@ pools on the other), gas used by `borrow()` before refunds:
 
 The original gets part of its cost back as storage refunds (at most 20% of the transaction), so the
 real gap is somewhat smaller than the table, but this version is cheaper in every case measured.
+
+On Ethereum mainnet, borrowing everything every registered lender had, in one loan:
+
+| Token | Lenders used | Gas |
+|---|---|---|
+| USDC | 12 | 1.9M |
+| WETH | 16 | 2.4M |
+| native ETH | 16 | 2.7M |

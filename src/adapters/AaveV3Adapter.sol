@@ -41,10 +41,14 @@ contract AaveV3Adapter is BaseAdapter {
         return 0;
     }
 
-    /// What sits in the reserve's aToken, when the reserve allows flash loans,
-    /// but never more than the aToken's supply: a reserve nobody has supplied
-    /// to cannot flash-lend (Aave divides the premium by that supply), even if
-    /// someone sent tokens straight to its aToken.
+    /// What the reserve can pay out, when it allows flash loans. That is the
+    /// smallest of three numbers:
+    ///  - what sits in the reserve's aToken;
+    ///  - the aToken's supply: a reserve nobody has supplied to cannot
+    ///    flash-lend (Aave divides the premium by that supply), even if someone
+    ///    sent tokens straight to its aToken;
+    ///  - on newer Aave versions, the reserve's "virtual" balance, which is what
+    ///    Aave itself counts and is a little below the real balance.
     function liquidity(address pool, address token, uint96) external view returns (uint256 available, uint256 rate) {
         (uint256 config, address aToken) = _reserve(pool, token);
         if (aToken == address(0)) return (0, 0);
@@ -52,6 +56,12 @@ contract AaveV3Adapter is BaseAdapter {
         available = token.balanceOf(aToken);
         uint256 supplied = _totalSupply(aToken);
         if (supplied < available) available = supplied;
+        // getVirtualUnderlyingBalance(token): absent on older versions and forks
+        (bool ok, bytes memory ret) = pool.staticcall(abi.encodeWithSelector(0x6fb07f96, token));
+        if (ok && ret.length >= 32) {
+            uint256 counted = abi.decode(ret, (uint256));
+            if (counted < available) available = counted;
+        }
         if (available == 0) return (0, 0);
         rate = uint256(IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL()) * 1e14; // basis points -> 1e18
     }

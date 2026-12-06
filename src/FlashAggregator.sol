@@ -74,6 +74,7 @@ contract FlashAggregator is IFlashCore {
     struct TokenInfo {
         bool listed;
         bool wrappedNative; // WETH-style: deposit() / withdraw(), 1:1 with native ETH
+        uint128 minLiquidity; // sources holding less than this are ignored
     }
 
     struct Leg {
@@ -119,6 +120,7 @@ contract FlashAggregator is IFlashCore {
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event TokenAdded(address indexed token, bool wrappedNative);
     event TokenRemoved(address indexed token);
+    event MinLiquiditySet(address indexed token, uint128 minLiquidity);
     event SourceAdded(address indexed token, address indexed lender, address indexed adapter, uint96 param);
     event SourceRemoved(address indexed token, address indexed lender);
     event Borrowed(address indexed initiator, address indexed token, uint256 amount, uint256 totalFee, uint256 legs);
@@ -424,6 +426,9 @@ contract FlashAggregator is IFlashCore {
             if (token == address(0) && _used(legs, k, c.lender)) continue;
             uint256 take = c.amount < remaining ? c.amount : remaining;
             try IFlashAdapter(c.adapter).feeOn(c.lender, c.token, c.param, take) returns (uint256 fee) {
+                // No real lender charges more than it lends. Dropping one that
+                // claims to also keeps every sum below from overflowing.
+                if (fee > take) continue;
                 c.amount = take;
                 c.fee = fee;
                 legs[k++] = c;
@@ -447,11 +452,12 @@ contract FlashAggregator is IFlashCore {
         returns (uint256)
     {
         Source[] storage list = _sources[token];
+        uint256 min = _info[token].minLiquidity;
         for (uint256 i; i < list.length; ++i) {
             Source memory s = list[i];
             if (_contains(skip, s.lender)) continue;
             try IFlashAdapter(s.adapter).liquidity(s.lender, token, s.param) returns (uint256 a, uint256 rate) {
-                if (a != 0) cand[m++] = Leg(s.adapter, s.lender, token, s.param, a, rate);
+                if (a != 0 && a >= min) cand[m++] = Leg(s.adapter, s.lender, token, s.param, a, rate);
             } catch {}
         }
         return m;
@@ -485,9 +491,19 @@ contract FlashAggregator is IFlashCore {
     function addToken(address token, bool wrappedNative) external onlyOwner whenIdle {
         if (token == address(0)) revert ZeroAddress();
         if (_info[token].listed) revert TokenExists(token);
-        _info[token] = TokenInfo(true, wrappedNative);
+        _info[token] = TokenInfo(true, wrappedNative, 0);
         _tokens.push(token);
         emit TokenAdded(token, wrappedNative);
+    }
+
+    /// Ignore sources of `token` that can lend less than `min`.
+    /// Every lender in a loan costs gas, so one holding dust is not worth
+    /// opening — and anyone can send 1 wei to an empty lender to make it look
+    /// like a source. 0 (the default) switches the filter off.
+    function setMinLiquidity(address token, uint128 min) external onlyOwner whenIdle {
+        if (!_info[token].listed) revert UnknownToken(token);
+        _info[token].minLiquidity = min;
+        emit MinLiquiditySet(token, min);
     }
 
     /// Removes the token and every source registered for it.
@@ -588,6 +604,10 @@ contract FlashAggregator is IFlashCore {
 
     function isWrappedNative(address token) external view returns (bool) {
         return _info[token].wrappedNative;
+    }
+
+    function minLiquidity(address token) external view returns (uint128) {
+        return _info[token].minLiquidity;
     }
 
     function sources(address token) external view returns (Source[] memory) {
