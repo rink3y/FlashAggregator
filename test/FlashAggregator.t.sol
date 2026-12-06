@@ -174,6 +174,86 @@ contract FlashAggregatorTest is Base {
     }
 
     // =========================================================================
+    // borrowWith: a fee ceiling and a skip list
+    // =========================================================================
+
+    function test_borrowWith_maxFeeIsACeiling() public {
+        address w1 = address(weth1);
+        uint256 fee = _v3Fee(1 ether, 500);
+        _fundStrategy(w1, fee);
+        bytes memory data = _data(TestStrategy.Mode.Repay);
+        address[] memory none = new address[](0);
+
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, fee, fee - 1));
+        agg.borrowWith(w1, 1 ether, address(strat), data, fee - 1, none);
+
+        agg.borrowWith(w1, 1 ether, address(strat), data, fee, none);
+        assertEq(_bal(w1, address(strat)), 0);
+    }
+
+    /// The case the ceiling exists for: the cheap liquidity is gone by the time
+    /// the transaction runs, and the same call would quietly cost six times more.
+    function test_borrowWith_maxFeeCatchesAFeeThatMovedSinceTheQuote() public {
+        address w1 = address(weth1);
+        uint256 quoted = agg.quote(w1, 1 ether) - 1 ether; // 0.05% pool
+        _fundStrategy(w1, 1 ether);
+
+        vm.etch(pool005, address(new BrokenLender()).code); // cheapest pool disappears
+
+        uint256 now_ = _v3Fee(1 ether, 3000);
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, now_, quoted));
+        agg.borrowWith(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay), quoted, new address[](0));
+    }
+
+    function test_borrowWith_skipsTheListedLenders() public {
+        address w1 = address(weth1);
+        address[] memory skip = new address[](2);
+        skip[0] = pool005; // the two cheapest
+        skip[1] = pool030;
+
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.planWith(w1, 120 ether, skip);
+        assertEq(legs.length, 2);
+        assertEq(legs[0].lender, pairBig);
+        assertEq(legs[1].lender, pairSmall);
+        assertEq(totalFee, _v2Fee(99.9 ether) + _v2Fee(20.1 ether));
+
+        _fundStrategy(w1, totalFee);
+        agg.borrowWith(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), totalFee, skip);
+
+        assertEq(_bal(w1, pool005), held005, "skipped lender untouched");
+        assertEq(_bal(w1, pool030), held030, "skipped lender untouched");
+        assertEq(_bal(w1, pairBig), 100 ether + legs[0].fee);
+        assertEq(_bal(w1, address(strat)), 0);
+    }
+
+    function test_borrowWith_skippedLenderStaysUsableByTheStrategy() public {
+        address w1 = address(weth1);
+        _fundStrategy(w1, 1 ether);
+        address[] memory skip = new address[](1);
+        skip[0] = pairBig;
+        // The strategy pokes pairBig with a zero-output swap. A locked pair
+        // answers "LOCKED"; an unlocked one gets as far as checking the amounts.
+        bytes memory swap = abi.encodeWithSelector(IV2PairLike.swap.selector, 0, 0, address(strat), "");
+        agg.borrowWith(
+            w1, 80 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, pairBig, swap), type(uint256).max, skip
+        );
+        assertEq(
+            strat.probeRevert(), abi.encodeWithSignature("Error(string)", "UniswapV2: INSUFFICIENT_OUTPUT_AMOUNT")
+        );
+    }
+
+    function test_borrowWith_skipCountsAgainstLiquidity() public {
+        address w1 = address(weth1);
+        address[] memory skip = new address[](1);
+        skip[0] = pairBig;
+        uint256 max = agg.available(w1);
+        vm.expectRevert(
+            abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, max, max - 99.9 ether)
+        );
+        agg.planWith(w1, max, skip);
+    }
+
+    // =========================================================================
     // Native mode
     // =========================================================================
 

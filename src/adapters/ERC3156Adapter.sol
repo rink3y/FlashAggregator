@@ -34,11 +34,11 @@ contract ERC3156Adapter is BaseAdapter {
     function liquidity(address lender, address token, uint96) external view returns (uint256 available, uint256 rate) {
         available = IERC3156FlashLender(lender).maxFlashLoan(token);
         if (available == 0) return (0, 0);
-        // The standard has no "rate", so price the whole amount. A lender that
-        // reports a practically unlimited amount (flash mints) is priced on a
-        // smaller one to keep the maths in range.
-        uint256 probe = available > type(uint128).max ? type(uint128).max : available;
-        rate = (IERC3156FlashLender(lender).flashFee(token, probe) * 1e18) / probe;
+        // A lender that reports a practically unlimited amount (flash mints)
+        // is capped, to keep its own fee maths and ours in range.
+        if (available > type(uint128).max) available = type(uint128).max;
+        // The standard has no "rate", so price the whole amount.
+        rate = (IERC3156FlashLender(lender).flashFee(token, available) * 1e18) / available;
     }
 
     function feeOn(address lender, address token, uint96, uint256 amount) external view returns (uint256) {

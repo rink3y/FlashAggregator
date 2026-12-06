@@ -15,10 +15,16 @@ interface IERC20Like {
 contract MockAToken {
     address public immutable pool;
     address public immutable underlying;
+    /// What suppliers are owed. Tokens sent straight here do not count.
+    uint256 public totalSupply;
 
     constructor(address underlying_) {
         pool = msg.sender;
         underlying = underlying_;
+    }
+
+    function supplied(uint256 amount) external {
+        totalSupply += amount;
     }
 
     function transferUnderlyingTo(address to, uint256 amount) external {
@@ -90,6 +96,8 @@ contract MockAavePool {
         require(config & FLASHLOAN_ENABLED != 0, "91"); // FLASHLOAN_DISABLED
 
         uint256 premium = (amount * FLASHLOAN_PREMIUM_TOTAL + 5000) / 10000; // percentMul, half-up
+        // cumulateToLiquidityIndex divides the premium by the aToken supply
+        require(MockAToken(reserve.aTokenAddress).totalSupply() != 0, "division by zero");
         MockAToken(reserve.aTokenAddress).transferUnderlyingTo(receiver, amount);
 
         require(

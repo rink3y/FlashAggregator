@@ -14,6 +14,11 @@ pragma solidity ^0.8.20;
 ///     Before returning, send `amount + fee` native ETH to msg.sender, e.g.
 ///     (bool ok, ) = payable(msg.sender).call{value: amount + fee}("");
 ///
+/// `fee` is decided when the transaction runs, from whatever the cheapest
+///     lenders charge at that moment. If your strategy pays it out of its own
+///     balance, cap it: borrow with borrowWith(..., maxFee, skip), or
+///     require(fee <= ...) here.
+///
 /// Anything you keep above that is your profit.
 interface IFlashStrategy {
     function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)

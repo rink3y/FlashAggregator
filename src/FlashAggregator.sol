@@ -45,6 +45,12 @@ interface IWETH {
 //   - Repays principal + fee to every lender as the stack unwinds.
 //     All of it happens inside one transaction (one txid).
 //
+//   borrowWith(token, amount, strategy, data, maxFee, skip)
+//       the same loan with two guards: it reverts if the total fee would be
+//       above `maxFee`, and it never borrows from the lenders listed in `skip`
+//       (for example the pools your strategy is about to trade on, which would
+//       otherwise be locked).
+//
 //   Anyone can call borrow(). Registry management, ownership and rescue() are
 //   owner-only.
 //
@@ -52,6 +58,7 @@ interface IWETH {
 //     quote(token, amount)  — total you must pay back (amount + all fees)
 //     available(token)      — max you can borrow right now
 //     plan(token, amount)   — the exact lenders, amounts and fees a borrow would use
+//     planWith(token, amount, skip) — the same, leaving out the lenders in `skip`
 //     tokens(), sources(token), sourceCount(token)
 // ============================================================================
 contract FlashAggregator is IFlashCore {
@@ -130,6 +137,7 @@ contract FlashAggregator is IFlashCore {
     error SourceNotFound(address token, address lender);
     error LengthMismatch();
     error NotEnoughLiquidity(uint256 requested, uint256 available);
+    error FeeAboveMax(uint256 totalFee, uint256 maxFee);
     error NoActiveLoan();
     error NotAdapter(address caller, address expected);
     error LenderDidNotCallBack(address lender);
@@ -162,13 +170,45 @@ contract FlashAggregator is IFlashCore {
     /// Open to anyone.
     ///   token = a registered token  -> borrow only that token
     ///   token = address(0)          -> native ETH from all wrapped-native tokens combined
-    function borrow(address token, uint256 amount, address strategy, bytes calldata data) external whenIdle {
+    ///
+    /// The fee is whatever the cheapest sources charge at the moment the
+    /// transaction runs, which can be more than quote() said a block earlier.
+    /// Use borrowWith() to put a ceiling on it.
+    function borrow(address token, uint256 amount, address strategy, bytes calldata data) external {
+        _borrow(token, amount, strategy, data, type(uint256).max, new address[](0));
+    }
+
+    /// borrow() with two guards.
+    ///   maxFee = revert with FeeAboveMax if all fees together would exceed this.
+    ///   skip   = lenders that must not be used, even if they are the cheapest.
+    ///            Most lenders are locked while a loan from them is open, so list
+    ///            the ones your strategy needs to trade on.
+    function borrowWith(
+        address token,
+        uint256 amount,
+        address strategy,
+        bytes calldata data,
+        uint256 maxFee,
+        address[] calldata skip
+    ) external {
+        _borrow(token, amount, strategy, data, maxFee, skip);
+    }
+
+    function _borrow(
+        address token,
+        uint256 amount,
+        address strategy,
+        bytes calldata data,
+        uint256 maxFee,
+        address[] memory skip
+    ) private whenIdle {
         if (amount == 0) revert ZeroAmount();
         if (strategy == address(0)) revert ZeroAddress();
         _requireBorrowable(token);
 
-        (Leg[] memory legs, uint256 totalFee, uint256 covered) = _buildPlan(token, amount);
+        (Leg[] memory legs, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, skip);
         if (covered < amount) revert NotEnoughLiquidity(amount, covered);
+        if (totalFee > maxFee) revert FeeAboveMax(totalFee, maxFee);
 
         uint256[] memory held = _snapshot(token);
 
@@ -289,7 +329,7 @@ contract FlashAggregator is IFlashCore {
     /// Reverts with NotEnoughLiquidity if the sources can't cover `amount`.
     function quote(address token, uint256 amount) external view returns (uint256 totalRepay) {
         _requireBorrowable(token);
-        (, uint256 totalFee, uint256 covered) = _buildPlan(token, amount);
+        (, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, new address[](0));
         if (covered < amount) revert NotEnoughLiquidity(amount, covered);
         return amount + totalFee;
     }
@@ -297,7 +337,7 @@ contract FlashAggregator is IFlashCore {
     /// Max you can borrow right now (token = address(0) for the combined native book).
     function available(address token) external view returns (uint256) {
         _requireBorrowable(token);
-        (,, uint256 covered) = _buildPlan(token, type(uint256).max);
+        (,, uint256 covered) = _buildPlan(token, type(uint256).max, new address[](0));
         return covered;
     }
 
@@ -306,9 +346,27 @@ contract FlashAggregator is IFlashCore {
     /// while a loan from them is open, so a strategy that wants to trade on one
     /// of them in the same transaction should check this first.
     function plan(address token, uint256 amount) external view returns (Leg[] memory legs, uint256 totalFee) {
+        return _plan(token, amount, new address[](0));
+    }
+
+    /// plan() for a borrowWith() that skips the lenders in `skip`.
+    /// The amount to pay back is `amount + totalFee`.
+    function planWith(address token, uint256 amount, address[] calldata skip)
+        external
+        view
+        returns (Leg[] memory legs, uint256 totalFee)
+    {
+        return _plan(token, amount, skip);
+    }
+
+    function _plan(address token, uint256 amount, address[] memory skip)
+        private
+        view
+        returns (Leg[] memory legs, uint256 totalFee)
+    {
         _requireBorrowable(token);
         uint256 covered;
-        (legs, totalFee, covered) = _buildPlan(token, amount);
+        (legs, totalFee, covered) = _buildPlan(token, amount, skip);
         if (covered < amount) revert NotEnoughLiquidity(amount, covered);
     }
 
@@ -316,7 +374,7 @@ contract FlashAggregator is IFlashCore {
         if (token != address(0) && !_info[token].listed) revert UnknownToken(token);
     }
 
-    function _buildPlan(address token, uint256 amount)
+    function _buildPlan(address token, uint256 amount, address[] memory skip)
         private
         view
         returns (Leg[] memory legs, uint256 totalFee, uint256 covered)
@@ -337,11 +395,11 @@ contract FlashAggregator is IFlashCore {
             if (wrapped == 0) revert NoWrappedNative();
             cand = new Leg[](n);
             for (uint256 t; t < _tokens.length; ++t) {
-                if (_info[_tokens[t]].wrappedNative) m = _collect(_tokens[t], cand, m);
+                if (_info[_tokens[t]].wrappedNative) m = _collect(_tokens[t], skip, cand, m);
             }
         } else {
             cand = new Leg[](_sources[token].length);
-            m = _collect(token, cand, m);
+            m = _collect(token, skip, cand, m);
         }
 
         // 2. insertion sort: cheapest rate first, larger source first on a tie
@@ -361,7 +419,8 @@ contract FlashAggregator is IFlashCore {
         uint256 remaining = amount;
         for (uint256 i; i < m && remaining > 0; ++i) {
             Leg memory c = cand[i];
-            // a lender listed under two WETHs can only be borrowed from once per tx
+            // A lender can only be borrowed from once per transaction, so one
+            // that is listed under two WETHs is used for the first of them only.
             if (token == address(0) && _used(legs, k, c.lender)) continue;
             uint256 take = c.amount < remaining ? c.amount : remaining;
             try IFlashAdapter(c.adapter).feeOn(c.lender, c.token, c.param, take) returns (uint256 fee) {
@@ -378,12 +437,19 @@ contract FlashAggregator is IFlashCore {
         covered = amount - remaining;
     }
 
-    /// A source whose adapter or lender reverts is skipped, so one broken pool
-    /// can never block borrowing from the others.
-    function _collect(address token, Leg[] memory cand, uint256 m) private view returns (uint256) {
+    /// A source whose adapter or lender reverts when asked what it can lend is
+    /// left out. One that answers and then refuses the loan itself (a paused
+    /// lender, say) still fails the borrow: skip it with borrowWith() until
+    /// the owner removes it.
+    function _collect(address token, address[] memory skip, Leg[] memory cand, uint256 m)
+        private
+        view
+        returns (uint256)
+    {
         Source[] storage list = _sources[token];
         for (uint256 i; i < list.length; ++i) {
             Source memory s = list[i];
+            if (_contains(skip, s.lender)) continue;
             try IFlashAdapter(s.adapter).liquidity(s.lender, token, s.param) returns (uint256 a, uint256 rate) {
                 if (a != 0) cand[m++] = Leg(s.adapter, s.lender, token, s.param, a, rate);
             } catch {}
@@ -393,6 +459,13 @@ contract FlashAggregator is IFlashCore {
 
     function _before(Leg memory a, Leg memory b) private pure returns (bool) {
         return a.fee < b.fee || (a.fee == b.fee && a.amount > b.amount);
+    }
+
+    function _contains(address[] memory list, address a) private pure returns (bool) {
+        for (uint256 i; i < list.length; ++i) {
+            if (list[i] == a) return true;
+        }
+        return false;
     }
 
     function _used(Leg[] memory legs, uint256 k, address lender) private pure returns (bool) {

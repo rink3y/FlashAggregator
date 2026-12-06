@@ -11,6 +11,13 @@ borrow(token, amount, strategy, data)
   registered as wrapped-native, unwraps it all, and hands the strategy native ETH. The strategy pays
   back native ETH; the aggregator re-wraps and repays each lender in the WETH it lent.
 
+```
+borrowWith(token, amount, strategy, data, maxFee, skip)
+```
+
+The same loan with two guards: it reverts if the total fee would be above `maxFee`, and it never
+borrows from the lenders listed in `skip`.
+
 Nothing is hardcoded. The core contract knows no protocol and no address. Everything is added by the owner:
 
 | What | How | Meaning |
@@ -154,6 +161,7 @@ Use `token = address(0)` for the combined native book.
 | `quote(token, amount)` | total you must pay back (amount + all fees) |
 | `available(token)` | the most you can borrow right now |
 | `plan(token, amount)` | the exact lenders, amounts and fees a borrow would use |
+| `planWith(token, amount, skip)` | the same, leaving out the lenders in `skip` |
 | `tokens()`, `sources(token)`, `sourceCount(token)` | the registry |
 
 ## Write a strategy
@@ -184,12 +192,19 @@ contract MyStrategy is IFlashStrategy {
 }
 ```
 
-Two things to know:
+Things to know:
 
 - **A lender is locked while its loan is open.** A V2 pair or V3 pool you borrowed from will revert
   if your strategy tries to swap on it in the same transaction, the Balancer V2 Vault refuses swaps
   while it is lending, and routers cannot open a second `unlock` on the V4 PoolManager or Balancer V3
-  Vault. Call `plan(token, amount)` first to see which lenders a borrow will use.
+  Vault. Put the lenders your strategy trades on in `skip` when you call `borrowWith`.
+- **The fee is decided when the transaction runs**, not when you called `quote()`. If the cheap
+  liquidity is gone by then (someone can remove it on purpose), the same call costs more. Pass a
+  `maxFee` to `borrowWith`, or check `fee` inside your strategy.
+- **A lender that is paused still reports its balance**, so a loan that includes it reverts. Skip
+  it with `borrowWith` until the owner removes it with `removeSource`.
+- **Native mode uses each lender once**, even one that holds two different WETHs, so the native
+  book can be a little smaller than the per-token books added together.
 - **Every extra lender costs gas and call depth.** A loan spread over many small pools is expensive;
   a strategy that needs a lot of gas should not be run through 15 lenders.
 
@@ -214,7 +229,9 @@ Then deploy it with the aggregator's address and `addSource(...)`.
   can never cover for it.
 - Whatever adapters, lenders and the strategy do, `borrow()` reverts if the aggregator ends with
   less than it started with — even a lying adapter cannot drain it.
-- A lender that never calls back is caught; a broken source is skipped instead of blocking the others.
+- A lender that never calls back is caught; a source that cannot even report its liquidity is left
+  out instead of blocking the others.
+- `borrowWith` refuses a fee above the caller's ceiling and never touches a skipped lender.
 - Adapters pass everything on within the same call. The one exception is rounding dust: the Aave
   adapter can be left with 1 wei per loan. The owner can recover anything that ends up in an adapter.
 

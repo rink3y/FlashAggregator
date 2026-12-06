@@ -7,9 +7,10 @@ import {SafeToken} from "../libraries/SafeToken.sol";
 
 /// Shared plumbing for every adapter.
 ///
-/// An adapter never keeps money: whatever it receives from a lender goes to the
-/// aggregator in the same call, and whatever the aggregator hands it for a
-/// repayment goes to the lender before the call returns.
+/// An adapter is not a place to keep money: whatever it receives from a lender
+/// goes to the aggregator in the same call, and whatever the aggregator hands
+/// it for a repayment goes to the lender before the call returns. At most a
+/// wei of rounding can be left behind, which rescue() recovers.
 ///
 /// Writing a new adapter means implementing four things:
 ///   prepare / liquidity / feeOn  — the three views of IFlashAdapter

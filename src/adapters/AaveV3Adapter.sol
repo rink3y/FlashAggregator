@@ -41,17 +41,24 @@ contract AaveV3Adapter is BaseAdapter {
         return 0;
     }
 
-    /// What sits in the reserve's aToken, when the reserve allows flash loans.
+    /// What sits in the reserve's aToken, when the reserve allows flash loans,
+    /// but never more than the aToken's supply: a reserve nobody has supplied
+    /// to cannot flash-lend (Aave divides the premium by that supply), even if
+    /// someone sent tokens straight to its aToken.
     function liquidity(address pool, address token, uint96) external view returns (uint256 available, uint256 rate) {
         (uint256 config, address aToken) = _reserve(pool, token);
         if (aToken == address(0)) return (0, 0);
         if ((config & ACTIVE) == 0 || (config & PAUSED) != 0 || (config & FLASHLOAN_ENABLED) == 0) return (0, 0);
         available = token.balanceOf(aToken);
+        uint256 supplied = _totalSupply(aToken);
+        if (supplied < available) available = supplied;
+        if (available == 0) return (0, 0);
         rate = uint256(IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL()) * 1e14; // basis points -> 1e18
     }
 
     /// Rounded up. Aave versions differ on rounding (half-up or up); the pool
-    /// only ever pulls what it actually charges, never more than this.
+    /// only ever pulls what it actually charges, never more than this. When it
+    /// charges 1 wei less, that wei stays in this adapter (see rescue()).
     function feeOn(address pool, address, uint96, uint256 amount) external view returns (uint256) {
         return (amount * IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL() + BPS - 1) / BPS;
     }
@@ -65,6 +72,11 @@ contract AaveV3Adapter is BaseAdapter {
             config := mload(add(ret, 32))
             aToken := mload(add(ret, 288))
         }
+    }
+
+    function _totalSupply(address aToken) private view returns (uint256) {
+        (bool ok, bytes memory ret) = aToken.staticcall(abi.encodeWithSelector(0x18160ddd));
+        return ok && ret.length >= 32 ? abi.decode(ret, (uint256)) : 0;
     }
 
     function _borrow(address pool, address token, uint96, uint256 amount, bytes memory data) internal override {

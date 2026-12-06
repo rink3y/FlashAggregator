@@ -10,7 +10,7 @@ import {BalancerV3Adapter} from "../src/adapters/BalancerV3Adapter.sol";
 import {AaveV3Adapter} from "../src/adapters/AaveV3Adapter.sol";
 import {ERC3156Adapter} from "../src/adapters/ERC3156Adapter.sol";
 import {MorphoAdapter} from "../src/adapters/MorphoAdapter.sol";
-import {MockAavePool, MockERC3156Lender, MockBalancerV3Vault} from "./mocks/Lenders.sol";
+import {MockAavePool, MockAToken, MockERC3156Lender, MockBalancerV3Vault} from "./mocks/Lenders.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 
 interface IPoolManagerLike {
@@ -102,7 +102,9 @@ contract AdaptersTest is Base {
         vault3.donate(token);
 
         aavePool = new MockAavePool();
-        usdc.mint(aavePool.initReserve(token), 4_000_000e6);
+        address aToken = aavePool.initReserve(token);
+        usdc.mint(aToken, 4_000_000e6);
+        MockAToken(aToken).supplied(4_000_000e6);
 
         lender3156 = new MockERC3156Lender(9); // 0.09%
         lender3156.support(token);
@@ -288,6 +290,22 @@ contract AdaptersTest is Base {
         agg.borrow(token, 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
     }
 
+    /// A reserve nobody supplied to cannot flash-lend in real Aave, whatever
+    /// sits in its aToken — so a 1 wei gift must not turn it into a source.
+    function test_aaveV3_tokensSentToAnEmptyReserveAreNotLendable() public {
+        MockAavePool empty = new MockAavePool();
+        address aToken = empty.initReserve(token);
+        _add(address(aave), address(empty));
+        assertEq(agg.available(token), 0);
+
+        usdc.mint(aToken, 1); // the gift
+        assertEq(agg.available(token), 0, "still nothing to lend");
+
+        MockAToken(aToken).supplied(500e6); // real suppliers: lendable up to what they supplied
+        usdc.mint(aToken, 800e6);
+        assertEq(agg.available(token), 500e6);
+    }
+
     function test_aaveV3_rejectsUnknownReserve() public {
         vm.prank(owner);
         vm.expectRevert(
@@ -307,6 +325,18 @@ contract AdaptersTest is Base {
         assertEq(agg.available(token), 800_000e6);
         _roundTrip(address(lender3156), address(lender3156), 800_000e6, 720e6); // 0.09%
         assertEq(usdc.balanceOf(address(erc3156)), 0);
+    }
+
+    function test_erc3156_unlimitedLenderIsCapped() public {
+        // a flash-mint style lender reports a practically unlimited amount
+        _add(address(erc3156), address(lender3156));
+        vm.mockCall(
+            address(lender3156),
+            abi.encodeWithSignature("maxFlashLoan(address)", token),
+            abi.encode(type(uint256).max - 1e30)
+        );
+        assertEq(agg.available(token), type(uint128).max);
+        assertEq(agg.quote(token, 100_000e6), 100_000e6 + 90e6);
     }
 
     function test_erc3156_unsupportedTokenLendsNothing() public {
