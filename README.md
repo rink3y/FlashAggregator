@@ -85,51 +85,84 @@ The core contract contains no protocol and no address. The owner adds everything
 
 ## Supported lenders
 
-| Adapter | `lender` is | `param` | Fee | Run against the live contracts of |
-|---|---|---|---|---|
-| `UniswapV2Adapter` | the pair | swap fee in ppm, `0` = 3000 (0.30%) | the pair's fee (0.30% works out at 0.3009%) | Uniswap V2, SushiSwap (Ethereum); PancakeSwap V2 with `param` 2500 (BNB Chain); Camelot V2 (Arbitrum) |
-| `UniswapV3Adapter` | the pool | `0` = the pool's `fee()`, read on every loan; otherwise a fixed fee in ppm | the pool's fee | Uniswap V3 (Ethereum, Base); PancakeSwap V3 (Ethereum, BNB Chain); Aerodrome Slipstream (Base); Velodrome Slipstream (Optimism); Shadow (Sonic) |
-| `UniswapV4Adapter` | the PoolManager | `0` | free | Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), tokens and native ETH / BNB |
-| `SolidlyAdapter` | the pool, volatile or stable | `0` | whatever the DEX's factory sets, read on every loan | Aerodrome, Equalizer (Base); Velodrome V1 and V2 (Optimism); Thena (BNB Chain) |
-| `AlgebraAdapter` | the pool | `0` = the adapter works it out; otherwise a fixed flash fee in ppm | Integral: flat 0.01%. V1: the pool's current swap fee, read on every loan | QuickSwap V3 (Polygon); Thena Fusion (BNB Chain); Camelot V4 (Arbitrum) and SwapX (Sonic), both Integral; Camelot V3 with `param` 100 (Arbitrum) |
-| `PancakeInfinityAdapter` | the Vault | `0` | free | PancakeSwap Infinity (BNB Chain, Base), tokens and native BNB / ETH |
-| `BalancerV2Adapter` | the Vault | `0` | the protocol flash fee (0 on Ethereum) | Balancer V2 (Ethereum, Base, Arbitrum) |
-| `BalancerV3Adapter` | the Vault | `0` | free | Balancer V3 (Ethereum, Base, Arbitrum) |
-| `AaveV3Adapter` | the Pool | `0` | `FLASHLOAN_PREMIUM_TOTAL` | Aave V3 (Ethereum, Base, Arbitrum, BNB Chain); Spark (Ethereum) |
-| `MorphoAdapter` | the Morpho contract | `0` | free | Morpho Blue (Ethereum, Base); Lista Moolah (BNB Chain) |
-| `EulerV2Adapter` | the vault, one per token | `0` | free | Euler V2 (Ethereum) |
-| `BancorV3Adapter` | the BancorNetwork | `0` | Bancor's flash-loan fee for the token (0 in December 2026) | Bancor V3 (Ethereum), tokens and native ETH |
-| `ERC3156Adapter` | the lender | `0` | `flashFee()` | Maker's DAI flash mint, Aave's GHO flash minter (Ethereum) |
+Thirteen adapters cover the protocols below. "Tested on" names the chains where the adapter
+borrowed from the live contracts on a fork.
 
-Each adapter ran against the live contracts on a fork of the chains named. The same protocol on
-another chain, or another fork of it, can differ in small ways. Run one small borrow through an
-adapter on your chain before you trust it with real money.
+| Protocol | Adapter | Fee | Tested on |
+|---|---|---|---|
+| Uniswap V2, SushiSwap, PancakeSwap V2, Camelot V2 | `UniswapV2Adapter` | the pair's swap fee | Ethereum, BNB Chain, Arbitrum |
+| Uniswap V3, PancakeSwap V3, Aerodrome and Velodrome Slipstream, Shadow | `UniswapV3Adapter` | the pool's fee | Ethereum, Base, BNB Chain, Optimism, Sonic |
+| Uniswap V4 | `UniswapV4Adapter` | free | Ethereum, Base, Arbitrum, BNB Chain |
+| PancakeSwap Infinity | `PancakeInfinityAdapter` | free | BNB Chain, Base |
+| Aerodrome, Velodrome V1 and V2, Equalizer, Thena | `SolidlyAdapter` | set by the DEX's factory | Base, Optimism, BNB Chain |
+| QuickSwap V3, Thena Fusion, Camelot V3 and V4, SwapX | `AlgebraAdapter` | the pool's swap fee, or a flat 0.01% | Polygon, BNB Chain, Arbitrum, Sonic |
+| Balancer V2 | `BalancerV2Adapter` | the protocol's flash fee, 0 on Ethereum | Ethereum, Base, Arbitrum |
+| Balancer V3 | `BalancerV3Adapter` | free | Ethereum, Base, Arbitrum |
+| Aave V3, Spark | `AaveV3Adapter` | `FLASHLOAN_PREMIUM_TOTAL` | Ethereum, Base, Arbitrum, BNB Chain |
+| Morpho Blue, Lista Moolah | `MorphoAdapter` | free | Ethereum, Base, BNB Chain |
+| Euler V2 | `EulerV2Adapter` | free | Ethereum |
+| Bancor V3 | `BancorV3Adapter` | Bancor's flash fee, 0 in December 2026 | Ethereum |
+| Maker's DAI flash mint, Aave's GHO flash minter | `ERC3156Adapter` | `flashFee()` | Ethereum |
+
+The same protocol on another chain, or another fork of it, can differ in small ways. Run one small
+borrow through an adapter on your chain before you trust it with real money.
+
+### What to register
+
+A source is a `lender` and a `param`, in the config file and in `addSource` alike.
+
+| Adapter | `lender` | `param` |
+|---|---|---|
+| `UniswapV2Adapter` | the pair | the swap fee in ppm. `0` means 3000 (0.30%). PancakeSwap V2 takes 2500 |
+| `UniswapV3Adapter` | the pool | `0` reads the pool's `fee()` on every loan. Any other value fixes the fee in ppm |
+| `AlgebraAdapter` | the pool | `0` lets the adapter work the fee out. Camelot V3 takes 100 |
+| `SolidlyAdapter` | the pool, volatile or stable | `0` |
+| `UniswapV4Adapter` | the PoolManager | `0` |
+| `PancakeInfinityAdapter` | the Vault | `0` |
+| `BalancerV2Adapter`, `BalancerV3Adapter` | the Vault | `0` |
+| `AaveV3Adapter` | the Pool | `0` |
+| `MorphoAdapter` | the Morpho or Moolah contract | `0` |
+| `EulerV2Adapter` | the vault. Each vault lends its one token | `0` |
+| `BancorV3Adapter` | the BancorNetwork | `0` |
+| `ERC3156Adapter` | the lender | `0` |
+
+Two adapters take constructor arguments after the aggregator's address. `SolidlyAdapter` takes the
+DEX's pool factory, so deploy one per DEX. `BancorV3Adapter` takes Bancor's network, vault and
+settings contracts, because the network does not report the other two.
+
+### How each fee is found
+
+- A Uniswap V2 pair charges its fee on what comes back, so a 0.30% pair costs 0.3009% of the
+  amount borrowed. The adapter cannot read the fee from the pair. It uses `param`.
+- Uniswap V3 itself has fixed fees. Slipstream and Shadow pools change theirs from minute to
+  minute, so the adapter reads `fee()` on every loan.
+- A Solidly DEX sets the fee in its factory and can change it at any time. `SolidlyAdapter` reads
+  the factory on every loan and understands the three ways these factories report a fee:
+  `getFee(pool, stable)`, `getFee(stable)` and Equalizer's `getRealFee(pool)`. `UniswapV2Adapter`
+  with a fixed `param` also borrows from these pools, but its loans revert once the DEX raises the
+  fee.
+- Algebra V1 pools (QuickSwap V3, Thena Fusion) charge the pool's swap fee of that moment. Algebra
+  Integral pools (Camelot V4, SwapX) charge a flat 0.01%, and the adapter tells the two apart.
+  Camelot V3 is an older fork that charges a flat 0.01% too, and it needs `param` 100. Given the
+  wrong fee, the adapter reverts with `FeeTooHigh` or overpays the pool. It never takes the
+  difference from anywhere else.
+- Lista's Moolah is Morpho Blue with the callback renamed, and `MorphoAdapter` answers both names.
+  In December 2026 Moolah held 208,000 WBNB, 87M USD1 and 22M lisUSD on BNB Chain.
+
+### Lenders of native ETH
 
 Uniswap V4, PancakeSwap Infinity and Bancor keep the chain's coin itself. Register the same lender
 address a second time, for `address(0)`, and the aggregator lends that coin with no `withdraw()` or
-`deposit()` in between. In December 2026 Uniswap V4 held 41,800 ETH on Ethereum, 6,500 on Base and
-4,300 on Arbitrum. On BNB Chain it held 14,500 BNB and PancakeSwap Infinity 7,500. Bancor held
-1,140 ETH. The other ten adapters refuse `address(0)`.
+`deposit()` in between. The other ten adapters refuse `address(0)`.
 
-### Picking an adapter for a fork
-
-- A Uniswap V2 fork with a fixed fee (Sushi, Pancake V2): `UniswapV2Adapter`, with the fee as
-  `param`. A renamed callback is fine.
-- A Solidly fork, where the factory sets the fee: `SolidlyAdapter`. Deploy one per DEX and give it
-  that DEX's pool factory. It follows fee changes by itself and understands the three ways these
-  factories report a fee: `getFee(pool, stable)`, `getFee(stable)`, and Equalizer's
-  `getRealFee(pool)`. `UniswapV2Adapter` with a fixed `param` also drives these pools, but its
-  loans revert as soon as the DEX raises the fee.
-- A Uniswap V3 fork (Pancake V3, Slipstream, Shadow): `UniswapV3Adapter` with `param` 0. Several
-  of these change their fee from minute to minute, so the adapter reads it on every loan.
-- An Algebra pool: `AlgebraAdapter` with `param` 0. Camelot V3 is the one exception found. It is an
-  older fork that charges a flat 0.01%, so use `param` 100. Given the wrong fee, the adapter
-  reverts with `FeeTooHigh` or overpays the pool. It never takes the difference from anywhere else.
-- A Morpho Blue fork: `MorphoAdapter`. It answers Morpho's callback and the renamed one of Lista's
-  Moolah on BNB Chain, which held 208,000 WBNB, 87M USD1 and 22M lisUSD in December 2026.
-- Euler V2: every vault is its own lender, for its one token. Add the vaults you want.
-- Bancor V3: `BancorV3Adapter` takes the addresses of Bancor's network, vault and settings
-  contracts in its constructor, because the network does not report them.
+| Lender | Held in December 2026 |
+|---|---|
+| Uniswap V4, Ethereum | 41,800 ETH |
+| Uniswap V4, Base | 6,500 ETH |
+| Uniswap V4, Arbitrum | 4,300 ETH |
+| Uniswap V4, BNB Chain | 14,500 BNB |
+| PancakeSwap Infinity, BNB Chain | 7,500 BNB |
+| Bancor V3, Ethereum | 1,140 ETH |
 
 ### Not supported
 
@@ -218,7 +251,7 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
 | `args` | constructor arguments after the aggregator's address: the pool factory for `SolidlyAdapter`; network, vault and settings for `BancorV3Adapter`; none for the rest |
 | `lender` | the pool, pair or vault |
 | `tokens` (in a source) | the tokens this lender lends, by symbol. `NATIVE` registers it for the chain's coin |
-| `param` | the `param` column of [Supported lenders](#supported-lenders), usually a fee in ppm. 0 when left out |
+| `param` | the `param` column of [What to register](#what-to-register), a fee in ppm where it is used. 0 when left out |
 | `name` | for whoever reads the file. The script ignores it |
 
 Pools of one adapter can charge different fees, and `param` is where each pool gets its own. For a

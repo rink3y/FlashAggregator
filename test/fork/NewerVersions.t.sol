@@ -269,6 +269,9 @@ contract NewerVersionsForkTest is ForkHarness {
 
     address internal constant BSC_USDC = 0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d;
     address internal constant LISTA_MOOLAH = 0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C;
+    address internal constant BSC_USD1 = 0x8d0D000Ee44948FC98c9B98A4FA4921476f08B0d;
+    address internal constant LISUSD = 0x0782b6d8c4551B9760e74c0545a9bCD90bdc41E5;
+    address internal constant BTCB = 0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c;
 
     /// Lista's Moolah is Morpho Blue with the callback renamed: the Morpho
     /// adapter borrows everything it holds, for free.
@@ -280,6 +283,12 @@ contract NewerVersionsForkTest is ForkHarness {
         _exercise("Lista Moolah: WBNB", WBNB, morpho, LISTA_MOOLAH, 0);
         _exercise("Lista Moolah: USDT", BSC_USDT, morpho, LISTA_MOOLAH, 0);
         _exercise("Lista Moolah: USDC", BSC_USDC, morpho, LISTA_MOOLAH, 0);
+        _token(BSC_USD1, false);
+        _token(LISUSD, false);
+        _token(BTCB, false);
+        _exercise("Lista Moolah: USD1", BSC_USD1, morpho, LISTA_MOOLAH, 0);
+        _exercise("Lista Moolah: lisUSD", LISUSD, morpho, LISTA_MOOLAH, 0);
+        _exercise("Lista Moolah: BTCB", BTCB, morpho, LISTA_MOOLAH, 0);
 
         _add(WBNB, morpho, LISTA_MOOLAH, 0);
         assertEq(agg.quote1(WBNB, 100_000 ether), 100_000 ether, "100,000 WBNB costs no fee");
