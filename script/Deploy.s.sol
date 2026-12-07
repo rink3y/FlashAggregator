@@ -78,6 +78,7 @@ contract Deploy is Script {
 
         _addTokens(agg, config, ".wrappedNative", true);
         _addTokens(agg, config, ".tokens", false);
+        _setFee(agg, config);
 
         string[] memory labels = vm.parseJsonKeys(config, ".adapters");
         newRecord = string.concat('{\n  "aggregator": "', vm.toString(address(agg)), '",\n  "adapters": {');
@@ -115,6 +116,17 @@ contract Deploy is Script {
             ++_changes;
             console.log("added token", symbols[i], token);
         }
+    }
+
+    /// The file decides the fee. A file without "aggregatorFee" leaves it alone.
+    function _setFee(FlashAggregator agg, string memory config) private {
+        if (!vm.keyExistsJson(config, ".aggregatorFee")) return;
+        uint256 fee = vm.parseJsonUint(config, ".aggregatorFee");
+        if (fee == agg.aggregatorFee()) return;
+        require(fee <= agg.MAX_AGGREGATOR_FEE(), "Deploy: aggregatorFee is above the maximum, 10000000000000 (0.001%)");
+        agg.setAggregatorFee(fee);
+        ++_changes;
+        console.log("set the aggregator fee to", fee);
     }
 
     function _adapter(FlashAggregator agg, string memory config, string memory record, string memory label)

@@ -23,6 +23,7 @@ contract DeployTest is Test {
 
     bytes32 internal constant SOURCE_ADDED = keccak256("SourceAdded(address,address,address,uint96)");
     bytes32 internal constant TOKEN_ADDED = keccak256("TokenAdded(address,bool)");
+    bytes32 internal constant FEE_SET = keccak256("AggregatorFeeSet(uint256)");
 
     Deploy internal script;
 
@@ -174,6 +175,43 @@ contract DeployTest is Test {
         assertEq(_count(logs, TOKEN_ADDED), 1);
         assertTrue(agg.isToken(address(0xD1)));
         assertEq(agg.tokens().length, 3);
+    }
+
+    function _withFee(string memory fee) internal pure returns (string memory) {
+        return string.concat('{"aggregatorFee":', fee, ",", '"wrappedNative":{"WETH":"0x00000000000000000000000000000000000000E1"},',
+            '"tokens":{"USDC":"0x00000000000000000000000000000000000000C1"},"adapters":{', V2_ONE, "}}");
+    }
+
+    function test_aggregatorFee_isSetFromTheConfig() public {
+        (FlashAggregator agg, string memory record) = _sync(_withFee("10000000000000"), "");
+        assertEq(agg.aggregatorFee(), 1e13, "0.001%");
+
+        vm.recordLogs();
+        _sync(_withFee("10000000000000"), record);
+        assertEq(vm.getRecordedLogs().length, 0, "the same fee again sends nothing");
+
+        vm.recordLogs();
+        _sync(_withFee("5000000000000"), record);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "a new fee is the only change");
+        assertEq(_count(logs, FEE_SET), 1);
+        assertEq(agg.aggregatorFee(), 5e12);
+
+        _sync(_withFee("0"), record);
+        assertEq(agg.aggregatorFee(), 0, "0 switches it off");
+    }
+
+    function test_aggregatorFee_notInTheConfig_isLeftAlone() public {
+        (FlashAggregator agg, string memory record) = _sync(_withFee("10000000000000"), "");
+        vm.recordLogs();
+        _sync(_cfg(V2_ONE), record);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(agg.aggregatorFee(), 1e13);
+    }
+
+    function test_aggregatorFee_aboveTheMaximum_isRefused() public {
+        vm.expectRevert(bytes("Deploy: aggregatorFee is above the maximum, 10000000000000 (0.001%)"));
+        _sync(_withFee("10000000000001"), "");
     }
 
     function test_adapterTakenOutOfTheConfig_staysOnRecord() public {

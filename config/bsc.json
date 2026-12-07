@@ -1,5 +1,6 @@
 {
   "chainId": 56,
+  "aggregatorFee": 0,
   "wrappedNative": {
     "WBNB": "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
   },

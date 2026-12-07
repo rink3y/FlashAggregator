@@ -180,6 +180,7 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
 ```json
 {
   "chainId": 8453,
+  "aggregatorFee": 0,
   "wrappedNative": { "WETH": "0x4200000000000000000000000000000000000006" },
   "tokens": { "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
   "adapters": {
@@ -210,6 +211,7 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
 | Field | Meaning |
 |---|---|
 | `chainId` | the chain this file is for |
+| `aggregatorFee` | the aggregator's own fee, scaled by 1e18: `10000000000000` is 0.001%, the maximum, and `0` is off |
 | `wrappedNative`, `tokens` | symbol and address of every token to register. The symbols are yours to choose |
 | a key under `adapters` | a label for one deployed adapter, also yours to choose |
 | `contract` | which contract in `src/adapters/` to deploy for it |
@@ -228,6 +230,10 @@ Camelot V3 is the exception and takes `"param": 100`.
 
 The script only adds, so changing `param` on a pool that is already registered has no effect. Call
 `removeSource(token, lender)` first and run the script again.
+
+`aggregatorFee` is the one setting where the file wins. Change the number and run the script, and
+the fee on-chain changes to match, down as well as up. A value above the maximum stops the run
+before anything is sent. Delete the line to manage the fee by hand with `setAggregatorFee`.
 
 One command deploys a chain:
 
@@ -346,6 +352,8 @@ aggregator.rescue(address(0), treasury, amount);
 
 The rate is scaled by 1e18: `1e13` is 0.001%, the maximum, and 0 switches the fee off. At the
 maximum, a loan of 1,000,000 USDC pays 10 USDC.
+
+The deploy script sets it for you from `"aggregatorFee"` in the chain's config file.
 
 The fee comes on top of the lenders' fees. It is included in the `fees` your strategy receives, in
 `quote()` and in the `maxFees` check, so a strategy needs no change. The aggregator takes it in the
