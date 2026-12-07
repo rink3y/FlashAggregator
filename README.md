@@ -73,37 +73,7 @@ The core contract contains no protocol and no address. The owner adds everything
 | a lender of native ETH | `addSource(address(0), adapter, lender, 0)`, no `addToken` needed |
 | a protocol | deploy its adapter; the core stays as it is |
 
-## Layout
-
-```
-src/
-  FlashAggregator.sol        the core: registry, planning, nested borrowing, repayment
-  interfaces/
-    IFlashStrategy.sol       what your contract implements to receive a loan
-    IFlashAdapter.sol        what an adapter implements
-    IFlashCore.sol           what an adapter needs from the core
-  adapters/
-    BaseAdapter.sol          code shared by all adapters
-    UniswapV2Adapter.sol     Uniswap V2 and forks (Sushi, Pancake V2, ...)
-    UniswapV3Adapter.sol     Uniswap V3 and forks (Pancake V3, Slipstream, ...)
-    UniswapV4Adapter.sol     Uniswap V4 PoolManager
-    SolidlyAdapter.sol       Solidly-style pools (Velodrome, Aerodrome, Thena, ...)
-    AlgebraAdapter.sol       Algebra pools (QuickSwap V3, Thena Fusion, Camelot, ...)
-    PancakeInfinityAdapter.sol  PancakeSwap Infinity Vault
-    EulerV2Adapter.sol       Euler V2 vaults
-    BancorV3Adapter.sol      Bancor V3
-    BalancerV2Adapter.sol    Balancer V2 Vault and forks
-    BalancerV3Adapter.sol    Balancer V3 Vault
-    AaveV3Adapter.sol        Aave V3 Pool and forks (Spark, ...)
-    ERC3156Adapter.sol       any ERC-3156 lender (Maker's DAI flash mint, ...)
-    MorphoAdapter.sol        Morpho Blue
-  libraries/SafeToken.sol    transfers that also work with USDT
-script/Deploy.s.sol          deploys and registers whatever a chain's config file lists and the chain lacks
-config/<chain>.json          one file per chain: its tokens, adapters and lenders
-deployments/<chain>.json     written by the script: the addresses it deployed
-```
-
-A loan runs in four steps:
+## How a loan runs
 
 1. For each token in turn, the core asks every source of that token how much it can lend and at
    what price. It drops empty or broken sources and lenders an earlier token already took, then
