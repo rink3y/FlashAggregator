@@ -252,6 +252,7 @@ Uniswap V2 fork it is the swap fee in ppm: `3000` for 0.30%, `2500` for 0.25%. A
 `param` gets the adapter's default, which is 0.30% for `UniswapV2Adapter`. Set it too low and loans
 from that pool revert. Set it too high and the loan overpays the pool. Uniswap V3, Solidly and
 Algebra pools need no `param`, because their adapters read the fee from the chain on every loan.
+Camelot V3 is the exception and takes `"param": 100`.
 
 The script only adds, so changing `param` on a pool that is already registered has no effect. Call
 `removeSource(token, lender)` first and run the script again.
