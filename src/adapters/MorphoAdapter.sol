@@ -8,10 +8,8 @@ interface IMorpho {
     function flashLoan(address token, uint256 assets, bytes calldata data) external;
 }
 
-/// Morpho Blue. The singleton lends anything it holds, for free.
-///
-/// lender = the Morpho contract. Add it once per token you want to borrow from it.
-/// param  = unused (0).
+/// Morpho Blue: the singleton lends anything it holds, for free.
+/// lender = the Morpho contract, param = unused (0).
 contract MorphoAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -39,7 +37,6 @@ contract MorphoAdapter is BaseAdapter {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         token.safeTransfer(core, amount);
         _handoff(address(this), ctx);
-        // Morpho pulls the principal back from us right after we return
         token.forceApprove(msg.sender, amount);
     }
 }

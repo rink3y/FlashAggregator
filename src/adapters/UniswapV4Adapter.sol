@@ -11,14 +11,10 @@ interface IPoolManager {
     function settle() external payable returns (uint256 paid);
 }
 
-/// Uniswap V4. All pools live in one PoolManager, and anything it holds can be
-/// taken for free as long as it is back before unlock() returns.
-///
-/// lender = the PoolManager. Add it once per token you want to borrow from it.
-/// param  = unused (0).
-///
-/// Native ETH: V4 pools hold real ETH, not WETH. Add the PoolManager as a
-/// source of address(0) and that ETH is lent as it is, with no unwrapping.
+/// Uniswap V4: the PoolManager holds every pool's tokens and lends them for free
+/// until unlock() returns.
+/// lender = the PoolManager, param = unused (0).
+/// Native ETH: add the PoolManager as a source of address(0).
 contract UniswapV4Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -45,9 +41,7 @@ contract UniswapV4Adapter is BaseAdapter {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         IPoolManager(msg.sender).take(token, core, amount);
         _handoff(address(this), ctx);
-        // Paying the PoolManager is sync -> transfer -> settle, with nothing in
-        // between, so the repayment comes here first. Native ETH is paid as
-        // the value of settle() itself.
+        // sync -> pay -> settle must not be interrupted, so the repayment comes here first
         IPoolManager(msg.sender).sync(token);
         if (token == address(0)) {
             IPoolManager(msg.sender).settle{value: amount}();

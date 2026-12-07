@@ -11,15 +11,10 @@ interface IInfinityVault {
     function settle() external payable returns (uint256 paid);
 }
 
-/// PancakeSwap Infinity. All its pools, of every type, keep their tokens in one
-/// Vault, and anything the Vault holds can be taken for free as long as it is
-/// back before lock() returns. The same idea as Uniswap V4, with different names.
-///
-/// lender = the Vault. Add it once per token you want to borrow from it.
-/// param  = unused (0).
-///
-/// Native BNB / ETH: Infinity pools hold the real coin, not its wrapped token.
-/// Add the Vault as a source of address(0) and it is lent as it is.
+/// PancakeSwap Infinity: one Vault holds every pool's tokens and lends them for
+/// free until lock() returns. Like Uniswap V4, with different names.
+/// lender = the Vault, param = unused (0).
+/// Native BNB / ETH: add the Vault as a source of address(0).
 contract PancakeInfinityAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -48,9 +43,7 @@ contract PancakeInfinityAdapter is BaseAdapter {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         IInfinityVault(msg.sender).take(token, core, amount);
         _handoff(address(this), ctx);
-        // Paying the Vault is sync -> transfer -> settle, with nothing in
-        // between, so the repayment comes here first. The native coin is paid
-        // as the value of settle() itself.
+        // sync -> pay -> settle must not be interrupted, so the repayment comes here first
         IInfinityVault(msg.sender).sync(token);
         if (token == address(0)) {
             IInfinityVault(msg.sender).settle{value: amount}();

@@ -10,11 +10,8 @@ interface IERC3156FlashLender {
     function flashLoan(address receiver, address token, uint256 amount, bytes calldata data) external returns (bool);
 }
 
-/// Any lender that follows the ERC-3156 flash-loan standard: MakerDAO's DAI
-/// flash mint, flash-mintable tokens, many lending markets and vaults.
-///
-/// lender = the ERC-3156 lender.
-/// param  = unused (0).
+/// Any ERC-3156 lender (MakerDAO's DAI flash mint, flash-mintable tokens, ...).
+/// lender = the ERC-3156 lender, param = unused (0).
 contract ERC3156Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -58,7 +55,6 @@ contract ERC3156Adapter is BaseAdapter {
         if (charged > fee) revert FeeTooHigh(charged, fee);
         token.safeTransfer(core, amount);
         _handoff(address(this), ctx);
-        // the lender pulls principal + fee from us right after we return
         token.forceApprove(msg.sender, amount + charged);
         return CALLBACK_SUCCESS;
     }

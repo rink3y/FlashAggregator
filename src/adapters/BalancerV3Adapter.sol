@@ -11,11 +11,9 @@ interface IBalancerV3Vault {
     function getReservesOf(address token) external view returns (uint256);
 }
 
-/// Balancer V3. Like Uniswap V4: the Vault can be unlocked, anything it holds
-/// can be sent out for free, and the debt must be settled before unlock() returns.
-///
-/// lender = the Vault. Add it once per token you want to borrow from it.
-/// param  = unused (0).
+/// Balancer V3: the unlocked Vault lends for free, and the debt must be settled
+/// before unlock() returns.
+/// lender = the Vault, param = unused (0).
 contract BalancerV3Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -47,7 +45,7 @@ contract BalancerV3Adapter is BaseAdapter {
     function onUnlock(bytes calldata data) external {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         IBalancerV3Vault(msg.sender).sendTo(token, core, amount);
-        _handoff(msg.sender, ctx); // the aggregator pays the Vault directly...
-        IBalancerV3Vault(msg.sender).settle(token, amount); // ...and we book the payment
+        _handoff(msg.sender, ctx);
+        IBalancerV3Vault(msg.sender).settle(token, amount); // books the aggregator's payment
     }
 }

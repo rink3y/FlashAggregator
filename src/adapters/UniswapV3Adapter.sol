@@ -12,17 +12,11 @@ interface IV3Pool {
     function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external;
 }
 
-/// Uniswap V3 and forks that kept flash() (Pancake V3, Aerodrome and Velodrome
-/// Slipstream, Ramses / Shadow concentrated pools, ...).
-///
+/// Uniswap V3 and forks that kept flash() (Pancake V3, Slipstream, Shadow, ...).
 /// lender = the pool.
-/// param  = 0 when you add the source: the fee is what the pool's fee() says,
-///          read for every loan. On Uniswap it never changes; on forks such as
-///          Slipstream it moves from minute to minute.
-///          Non-zero overrides it, in parts-per-million, for a fork whose flash
-///          fee is not what fee() returns.
-///          Stored as: bits 0-23 fixed fee ppm (0 = read it live),
-///          bit 24 "token is token0".
+/// param  = 0: the fee is the pool's fee(), read for every loan (it moves on
+///          some forks). Non-zero: a fixed flash fee in ppm.
+///          Stored as: bits 0-23 fee ppm, bit 24 "token is token0".
 contract UniswapV3Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -50,8 +44,7 @@ contract UniswapV3Adapter is BaseAdapter {
         revert BadSource(pool, "pool does not hold this token");
     }
 
-    /// 99.9% of the pool's balance. flash() reverts when there is no in-range
-    /// liquidity, so such a pool lends nothing.
+    /// 99.9% of the balance; nothing without in-range liquidity (flash() reverts).
     function liquidity(address pool, address token, uint96 param)
         external
         view
@@ -62,7 +55,7 @@ contract UniswapV3Adapter is BaseAdapter {
         rate = _fee(pool, param) * 1e12;
     }
 
-    /// fee = ceil(amount * fee / 1e6) — the rounding the pool uses.
+    /// Rounded up, as the pool does.
     function feeOn(address pool, address, uint96 param, uint256 amount) external view returns (uint256) {
         return (amount * _fee(pool, param) + PPM - 1) / PPM;
     }
@@ -73,13 +66,11 @@ contract UniswapV3Adapter is BaseAdapter {
     }
 
     function _borrow(address pool, address, uint96 param, uint256 amount, bytes memory data) internal override {
-        // the pool pays the aggregator directly and calls us back
         if ((param & IS_TOKEN0) != 0) IV3Pool(pool).flash(core, amount, 0, data);
         else IV3Pool(pool).flash(core, 0, amount, data);
     }
 
-    // Forks rename the callback (pancakeV3FlashCallback, ...) but keep its
-    // arguments; the fallback catches those.
+    // Forks rename the callback (pancakeV3FlashCallback, ...); the fallback catches those.
     function uniswapV3FlashCallback(uint256, uint256, bytes calldata) external {
         _onCallback();
     }
@@ -93,6 +84,6 @@ contract UniswapV3Adapter is BaseAdapter {
         (,, uint256 fee, bytes memory ctx) = _begin(data);
         // only one side was borrowed, so the other fee is 0
         if (fee0 + fee1 > fee) revert FeeTooHigh(fee0 + fee1, fee);
-        _handoff(msg.sender, ctx); // the aggregator repays the pool directly
+        _handoff(msg.sender, ctx);
     }
 }

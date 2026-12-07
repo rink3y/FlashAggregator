@@ -11,17 +11,12 @@ interface IEulerVault {
     function flashLoan(uint256 amount, bytes calldata data) external;
 }
 
-/// Euler V2. Every vault lends its one asset for free, as long as it is back
-/// before flashLoan() returns.
-///
-/// lender = the vault. A vault holds a single token, so it can only be added
-///          for that token.
-/// param  = unused (0).
+/// Euler V2: every vault lends its one asset for free.
+/// lender = the vault (for its own token only), param = unused (0).
 contract EulerV2Adapter is BaseAdapter {
     using SafeToken for address;
 
-    /// The bit a vault's governor sets to switch flash loans off, or to route
-    /// them through a hook contract. Either way we leave that vault alone.
+    /// Set when a vault's governor switches flash loans off or routes them through a hook.
     uint32 private constant OP_FLASHLOAN = 1 << 12;
 
     constructor(address core_) BaseAdapter(core_) {}
@@ -40,7 +35,6 @@ contract EulerV2Adapter is BaseAdapter {
         return 0;
     }
 
-    /// What the vault counts as its cash, and really holds.
     function liquidity(address vault, address token, uint96) external view returns (uint256 available, uint256) {
         (, uint32 hookedOps) = IEulerVault(vault).hookConfig();
         if ((hookedOps & OP_FLASHLOAN) != 0) return (0, 0);
@@ -54,12 +48,12 @@ contract EulerV2Adapter is BaseAdapter {
     }
 
     function _borrow(address vault, address, uint96, uint256 amount, bytes memory data) internal override {
-        IEulerVault(vault).flashLoan(amount, data); // the vault sends the tokens here
+        IEulerVault(vault).flashLoan(amount, data);
     }
 
     function onFlashLoan(bytes calldata data) external {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         token.safeTransfer(core, amount);
-        _handoff(msg.sender, ctx); // the aggregator repays the vault directly
+        _handoff(msg.sender, ctx);
     }
 }

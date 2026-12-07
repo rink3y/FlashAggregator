@@ -11,22 +11,12 @@ interface IAlgebraPool {
     function flash(address recipient, uint256 amount0, uint256 amount1, bytes calldata data) external;
 }
 
-/// Algebra pools (QuickSwap V3, Thena Fusion, Camelot V3 and V4, SwapX, ...).
-/// They look like Uniswap V3 pools but have no fixed fee tier: the swap fee
-/// moves with the market, and what a flash loan costs depends on the version.
-///
+/// Algebra pools (QuickSwap V3, Thena Fusion, Camelot V3 / V4, SwapX, ...).
 /// lender = the pool.
-/// param  = 0 when you add the source: the adapter works it out.
-///            - Algebra Integral (Camelot V4, SwapX, ...): a flat 0.01%.
-///            - Algebra V1 (QuickSwap V3, Thena Fusion): the pool's current
-///              swap fee, read from the pool for every loan.
-///          Non-zero: a fixed flash fee you name, in parts-per-million. Needed
-///          for Camelot V3, a V1 fork that charges a flat 0.01%: use 100.
-///          Stored as: bits 0-23 fixed fee ppm (0 = work it out),
-///          bit 24 "token is token0".
-///
-/// If the wrong one is chosen the loan reverts with FeeTooHigh, or pays the
-/// pool more than it asked for; it cannot lose more than that fee.
+/// param  = 0: the adapter works the fee out (Integral: a flat 0.01%; V1: the
+///          pool's current swap fee, read for every loan). Non-zero: a fixed
+///          flash fee in ppm (Camelot V3 needs 100).
+///          Stored as: bits 0-23 fee ppm, bit 24 "token is token0".
 contract AlgebraAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -50,8 +40,7 @@ contract AlgebraAdapter is BaseAdapter {
         revert BadSource(pool, "pool does not hold this token");
     }
 
-    /// 99.9% of the pool's balance. flash() reverts when there is no in-range
-    /// liquidity, so such a pool lends nothing.
+    /// 99.9% of the balance; nothing without in-range liquidity (flash() reverts).
     function liquidity(address pool, address token, uint96 param)
         external
         view
@@ -62,7 +51,7 @@ contract AlgebraAdapter is BaseAdapter {
         rate = _fee(pool, param) * 1e12;
     }
 
-    /// fee = ceil(amount * fee / 1e6) — the rounding the pool uses.
+    /// Rounded up, as the pool does.
     function feeOn(address pool, address, uint96 param, uint256 amount) external view returns (uint256) {
         return (amount * _fee(pool, param) + PPM - 1) / PPM;
     }
@@ -87,7 +76,6 @@ contract AlgebraAdapter is BaseAdapter {
     }
 
     function _borrow(address pool, address, uint96 param, uint256 amount, bytes memory data) internal override {
-        // the pool pays the aggregator directly and calls us back
         if ((param & IS_TOKEN0) != 0) IAlgebraPool(pool).flash(core, amount, 0, data);
         else IAlgebraPool(pool).flash(core, 0, amount, data);
     }
@@ -106,6 +94,6 @@ contract AlgebraAdapter is BaseAdapter {
         (,, uint256 fee, bytes memory ctx) = _begin(data);
         // only one side was borrowed, so the other fee is 0
         if (fee0 + fee1 > fee) revert FeeTooHigh(fee0 + fee1, fee);
-        _handoff(msg.sender, ctx); // the aggregator repays the pool directly
+        _handoff(msg.sender, ctx);
     }
 }

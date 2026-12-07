@@ -13,17 +13,11 @@ interface IBancorSettings {
     function isTokenWhitelisted(address token) external view returns (bool);
 }
 
-/// Bancor V3. Everything the protocol holds sits in one vault, and the network
-/// contract lends any whitelisted token out of it.
-///
-/// The network does not say where its vault and its settings are, so they are
-/// given here once, when the adapter is deployed.
-///
-/// lender = the BancorNetwork contract this adapter was deployed for.
-/// param  = unused (0).
-///
-/// Native ETH: Bancor holds real ETH, under the address 0xEeee...EEeE. Add the
-/// network as a source of address(0) and that ETH is lent as it is.
+/// Bancor V3: the network contract lends any whitelisted token out of one vault.
+/// It does not say where its vault and settings are, so they are given at
+/// deployment.
+/// lender = the BancorNetwork this adapter was deployed for, param = unused (0).
+/// Native ETH: add the network as a source of address(0).
 contract BancorV3Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -53,15 +47,14 @@ contract BancorV3Adapter is BaseAdapter {
         return 0;
     }
 
-    /// What the vault holds. Nothing while the token is not whitelisted: the
-    /// network refuses those (its own BNT is always allowed, and reports as
-    /// not whitelisted, so the loan itself is the check for it).
+    /// Nothing while the token is not whitelisted (BNT reports as not
+    /// whitelisted but is always allowed).
     function liquidity(address, address token, uint96) external view returns (uint256 available, uint256 rate) {
         available = _held(token, vault);
         rate = uint256(IBancorSettings(settings).flashLoanFeePPM(_id(token))) * 1e12;
     }
 
-    /// fee = floor(amount * fee / 1e6) — Bancor rounds down.
+    /// Rounded down, as Bancor does.
     function feeOn(address, address token, uint96, uint256 amount) external view returns (uint256) {
         return (amount * IBancorSettings(settings).flashLoanFeePPM(_id(token))) / PPM;
     }
@@ -75,10 +68,9 @@ contract BancorV3Adapter is BaseAdapter {
         (address token, uint256 amount, uint256 fee, bytes memory ctx) = _begin(data);
         if (charged > fee) revert FeeTooHigh(charged, fee);
         _send(token, core, amount);
-        _handoff(msg.sender, ctx); // the aggregator repays the network directly
+        _handoff(msg.sender, ctx);
     }
 
-    /// address(0), the aggregator's name for native ETH, is 0xEeee...EEeE here.
     function _id(address token) private pure returns (address) {
         return token == address(0) ? BANCOR_NATIVE : token;
     }

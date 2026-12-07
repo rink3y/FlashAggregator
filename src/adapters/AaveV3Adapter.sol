@@ -16,9 +16,7 @@ interface IAavePool {
 }
 
 /// Aave V3 and its forks (Spark, ...), using flashLoanSimple.
-///
-/// lender = the Pool. Add it once per token you want to borrow from it.
-/// param  = unused (0).
+/// lender = the Pool, param = unused (0).
 contract AaveV3Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -42,14 +40,9 @@ contract AaveV3Adapter is BaseAdapter {
         return 0;
     }
 
-    /// What the reserve can pay out, when it allows flash loans. That is the
-    /// smallest of three numbers:
-    ///  - what sits in the reserve's aToken;
-    ///  - the aToken's supply: a reserve nobody has supplied to cannot
-    ///    flash-lend (Aave divides the premium by that supply), even if someone
-    ///    sent tokens straight to its aToken;
-    ///  - on newer Aave versions, the reserve's "virtual" balance, which is what
-    ///    Aave itself counts and is a little below the real balance.
+    /// The smallest of: the aToken's balance, the aToken's supply (a reserve
+    /// nobody supplied to cannot flash-lend) and, on newer versions, Aave's own
+    /// "virtual" balance.
     function liquidity(address pool, address token, uint96) external view returns (uint256 available, uint256 rate) {
         (uint256 config, address aToken) = _reserve(pool, token);
         if (aToken == address(0)) return (0, 0);
@@ -67,15 +60,13 @@ contract AaveV3Adapter is BaseAdapter {
         rate = uint256(IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL()) * 1e14; // basis points -> 1e18
     }
 
-    /// Rounded up. Aave versions differ on rounding (half-up or up); the pool
-    /// only ever pulls what it actually charges, never more than this. When it
-    /// charges 1 wei less, that wei stays in this adapter (see rescue()).
+    /// Rounded up. Aave versions round differently and pull only what they charge.
     function feeOn(address pool, address, uint96, uint256 amount) external view returns (uint256) {
         return (amount * IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL() + BPS - 1) / BPS;
     }
 
-    /// getReserveData(token): word 0 is the configuration, word 8 the aToken.
-    /// Read raw so that it works across V3 versions, whose struct tails differ.
+    /// getReserveData(token), read raw because the struct differs between V3
+    /// versions: word 0 is the configuration, word 8 the aToken.
     function _reserve(address pool, address token) private view returns (uint256 config, address aToken) {
         (bool ok, bytes memory ret) = pool.staticcall(abi.encodeWithSelector(0x35ea6a75, token));
         if (!ok || ret.length < 288) return (0, address(0));
@@ -102,7 +93,6 @@ contract AaveV3Adapter is BaseAdapter {
         if (premium > fee) revert FeeTooHigh(premium, fee);
         asset.safeTransfer(core, amount);
         _handoff(address(this), ctx);
-        // the pool pulls principal + premium from us right after we return
         asset.forceApprove(msg.sender, amount + premium);
         return true;
     }

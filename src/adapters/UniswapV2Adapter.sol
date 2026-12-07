@@ -11,11 +11,9 @@ interface IV2Pair {
     function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external;
 }
 
-/// Uniswap V2 and every fork of it (Sushi, Pancake V2, ...), using flash swaps.
-///
+/// Uniswap V2 and its forks (Sushi, Pancake V2, ...), using flash swaps.
 /// lender = the pair.
-/// param  = the pair's swap fee in parts-per-million when you add the source:
-///          0 means 3000 (0.30%); use e.g. 2500 for a 0.25% fork.
+/// param  = the pair's swap fee in ppm; 0 means 3000 (0.30%).
 ///          Stored as: bits 0-23 fee ppm, bit 24 "token is token0".
 contract UniswapV2Adapter is BaseAdapter {
     using SafeToken for address;
@@ -48,8 +46,7 @@ contract UniswapV2Adapter is BaseAdapter {
         rate = (fee * 1e18) / (PPM - fee);
     }
 
-    /// The pair's k-check needs repay * (1e6 - fee) >= amount * 1e6,
-    /// so repay = ceil(amount * 1e6 / (1e6 - fee)).
+    /// The k-check needs repay = ceil(amount * 1e6 / (1e6 - fee)).
     function feeOn(address, address, uint96 param, uint256 amount) external pure returns (uint256) {
         uint256 d = PPM - (param & 0xFFFFFF);
         return (amount * PPM + d - 1) / d - amount;
@@ -61,9 +58,8 @@ contract UniswapV2Adapter is BaseAdapter {
         else IV2Pair(pair).swap(0, amount, address(this), data);
     }
 
-    // Forks rename the callback (pancakeCall, sushiCall, ...) but keep its
-    // arguments; the fallback catches those. Safety comes from _begin(), which
-    // only accepts the pair we are borrowing from.
+    // Forks rename the callback (pancakeCall, sushiCall, ...); the fallback catches
+    // those. _begin() only accepts the pair being borrowed from.
     function uniswapV2Call(address, uint256, uint256, bytes calldata) external {
         _onCallback();
     }
@@ -76,6 +72,6 @@ contract UniswapV2Adapter is BaseAdapter {
         (,,, bytes memory data) = abi.decode(msg.data[4:], (address, uint256, uint256, bytes));
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         token.safeTransfer(core, amount);
-        _handoff(msg.sender, ctx); // the aggregator repays the pair directly
+        _handoff(msg.sender, ctx);
     }
 }

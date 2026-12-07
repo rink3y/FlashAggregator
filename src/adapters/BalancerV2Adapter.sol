@@ -14,10 +14,8 @@ interface IProtocolFeesCollector {
     function getFlashLoanFeePercentage() external view returns (uint256);
 }
 
-/// Balancer V2 and its forks (Beethoven X, ...). The Vault lends anything it holds.
-///
-/// lender = the Vault. Add it once per token you want to borrow from it.
-/// param  = unused (0).
+/// Balancer V2 and its forks (Beethoven X, ...).
+/// lender = the Vault, param = unused (0).
 contract BalancerV2Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -37,7 +35,7 @@ contract BalancerV2Adapter is BaseAdapter {
         return (token.balanceOf(vault), _feePercentage(vault)); // already scaled by 1e18
     }
 
-    /// fee = amount * percentage / 1e18, rounded up — the Vault's mulUp.
+    /// Rounded up, as the Vault's mulUp does.
     function feeOn(address vault, address, uint96, uint256 amount) external view returns (uint256) {
         uint256 product = amount * _feePercentage(vault);
         return product == 0 ? 0 : (product - 1) / 1e18 + 1;
@@ -61,6 +59,6 @@ contract BalancerV2Adapter is BaseAdapter {
         (address token, uint256 amount, uint256 fee, bytes memory ctx) = _begin(data);
         if (feeAmounts[0] > fee) revert FeeTooHigh(feeAmounts[0], fee);
         token.safeTransfer(core, amount);
-        _handoff(msg.sender, ctx); // the aggregator repays the Vault directly
+        _handoff(msg.sender, ctx);
     }
 }

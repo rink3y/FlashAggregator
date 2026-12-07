@@ -13,24 +13,13 @@ interface ISolidlyPool {
 }
 
 /// Solidly-style pools (Velodrome, Aerodrome, Thena, Equalizer, ...), volatile
-/// and stable, using flash swaps. They work like Uniswap V2 pairs, except that
-/// the swap fee is set by the DEX's factory and can be changed at any time, per
-/// pool. So the fee is read from the factory for every loan instead of being
-/// fixed when the source is added.
-///
-/// Deploy one of these per DEX, with that DEX's pool factory.
-///
-/// lender = the pool.
-/// param  = unused (0).
+/// and stable. Like Uniswap V2 pairs, but the fee belongs to the DEX's factory
+/// and can change at any time, so it is read for every loan.
+/// Deploy one per DEX, with that DEX's pool factory.
+/// lender = the pool, param = unused (0).
 ///          Stored as: bit 0 "token is token0", bit 1 "stable pool".
-///
-/// The factory must report the fee in one of the ways these DEXes do:
-///   getFee(pool, stable)  in basis points   Velodrome V2, Aerodrome
-///   getRealFee(pool)      out of 1e18       Equalizer
-///   getFee(stable)        in basis points   Velodrome V1, Thena
-/// Ramses-style factories (they have pairFee) are refused: their pairs do not
-/// take the fee the way the others do, and this adapter would overpay them.
-/// For any other fork, use UniswapV2Adapter with the fee as its param.
+/// The fee is read as getFee(pool, stable) or getFee(stable) in basis points,
+/// or getRealFee(pool) out of 1e18. Ramses-style factories (pairFee) are refused.
 contract SolidlyAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -65,8 +54,7 @@ contract SolidlyAdapter is BaseAdapter {
         revert BadSource(pool, "pool does not hold this token");
     }
 
-    /// 99.9% of the reserve: swap() needs amountOut strictly below it.
-    /// Nothing while the DEX is paused.
+    /// 99.9% of the reserve (swap() needs less than all of it); nothing while paused.
     function liquidity(address pool, address, uint96 param) external view returns (uint256 available, uint256 rate) {
         if (_flag(factory, abi.encodeWithSignature("isPaused()"))) return (0, 0);
         (uint256 r0, uint256 r1,) = ISolidlyPool(pool).getReserves();
@@ -75,9 +63,7 @@ contract SolidlyAdapter is BaseAdapter {
         rate = (fee * 1e18) / (one - fee);
     }
 
-    /// The pool takes its fee out of what comes in, then requires its balance
-    /// not to have dropped: repay - repay * fee >= amount,
-    /// so repay = ceil(amount / (1 - fee)).
+    /// The pool takes its fee out of what comes in: repay = ceil(amount / (1 - fee)).
     function feeOn(address pool, address, uint96 param, uint256 amount) external view returns (uint256) {
         (uint256 fee, uint256 one) = _fee(pool, param);
         uint256 d = one - fee;
@@ -130,6 +116,6 @@ contract SolidlyAdapter is BaseAdapter {
         (,,, bytes memory data) = abi.decode(msg.data[4:], (address, uint256, uint256, bytes));
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         token.safeTransfer(core, amount);
-        _handoff(msg.sender, ctx); // the aggregator repays the pool directly
+        _handoff(msg.sender, ctx);
     }
 }
