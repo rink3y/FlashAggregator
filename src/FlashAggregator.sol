@@ -89,7 +89,6 @@ contract FlashAggregator is IFlashCore {
     event SourceAdded(address indexed token, address indexed lender, address indexed adapter, uint96 param);
     event SourceRemoved(address indexed token, address indexed lender);
     event Borrowed(address indexed initiator, address indexed token, uint256 amount, uint256 totalFee, uint256 legs);
-    event LegRepaid(uint256 i, address indexed lender, address indexed token, uint256 amount, uint256 fee);
     event Rescued(address indexed token, address indexed to, uint256 amount);
     event AggregatorFeeSet(uint256 fee);
 
@@ -228,7 +227,6 @@ contract FlashAggregator is IFlashCore {
         }
 
         _pay(l.token, repayTo, l.amount + l.fee);
-        emit LegRepaid(i, l.lender, l.token, l.amount, l.fee);
     }
 
     function _run(Loan calldata loan) private {

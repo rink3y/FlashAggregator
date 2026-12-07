@@ -374,7 +374,7 @@ Things to know:
   covers more of the loan is used first; when two cover it equally, the lender of native ETH itself
   wins, because unwrapping and re-wrapping WETH costs gas. On Ethereum a native loan up to what
   Uniswap V4 holds comes straight from it. With only that one lender registered, 1,000 ETH cost
-  104k gas straight from V4, against 194k and 226k borrowed as WETH from Balancer and Morpho.
+  102k gas straight from V4, against 192k and 223k borrowed as WETH from Balancer and Morpho.
 - **That lender is then taken for the rest of the loan.** In a loan of native ETH and tokens, ETH
   from Uniswap V4 means a later token cannot use V4. List first the token that most needs a
   particular lender, and look at `plan` before you send.
@@ -511,15 +511,18 @@ Measured on local pools (9 V2 pairs on one WETH, 3 V2 pairs + 4 V3 pools on the 
 
 | Loan | Gas |
 |---|---|
-| 1 token, 1 lender | 206k (V3 pool) / 235k (V2 pair) |
-| 1 token, 3 lenders | 419k |
-| 1 token, 4 lenders | 480k (V3) / 518k (V2) |
-| native, 16 lenders | 2,473k |
-| 2 tokens, 1 lender each | 436k |
-| 2 tokens, 4 lenders each | 1,069k |
-| 1 token + native, 1 lender each | 559k |
+| 1 token, 1 lender | 203k (V3 pool) / 232k (V2 pair) |
+| 1 token, 3 lenders | 411k |
+| 1 token, 4 lenders | 469k (V3) / 507k (V2) |
+| native, 16 lenders | 2,429k |
+| 2 tokens, 1 lender each | 430k |
+| 2 tokens, 4 lenders each | 1,047k |
+| 1 token + native, 1 lender each | 553k |
 
-Taking lists costs a loan of one token about 16k more than the version that took a single token
+The aggregator emits one event per token borrowed (`Borrowed`) and none per lender; a per-lender
+event would cost 2.8k for every lender in the loan.
+
+Taking lists costs a loan of one token about 13k more than the version that took a single token
 did (219k then for the V2 case), and a loan through many lenders less (2,544k then for the 16).
 
 Against the original single contract this project started from, the earlier comparison stands: on
@@ -534,7 +537,7 @@ for WETH, 9 for USDT, 7 for DAI, 2 for native ETH) and a strategy that only repa
 | 1M USDC | 1 | 0.35M |
 | every USDC there is (728M) | 12 | 1.3M |
 | every WETH there is (464k) | 16 | 1.8M |
-| every native ETH there is (507k: 43k straight, 464k unwrapped) | 17 | 2.3M |
+| every native ETH there is (507k: 43k straight, 464k unwrapped) | 17 | 2.2M |
 | 1M USDC + 500 WETH + 1M USDT + 1M DAI + 500 ETH | 5 | 1.8M |
 | half of what all five can give, at once | 14 | 2.4M |
 
@@ -545,10 +548,10 @@ asked what it can lend. Registering fewer, deeper lenders makes every loan cheap
 
 | From | How | Gas |
 |---|---|---|
-| Uniswap V4 | straight, as ETH | 104k |
-| Bancor V3 | straight, as ETH | 162k |
-| Balancer V2 | as WETH, unwrapped and wrapped again | 194k |
-| Morpho | as WETH, unwrapped and wrapped again | 226k |
+| Uniswap V4 | straight, as ETH | 102k |
+| Bancor V3 | straight, as ETH | 160k |
+| Balancer V2 | as WETH, unwrapped and wrapped again | 192k |
+| Morpho | as WETH, unwrapped and wrapped again | 223k |
 
-The aggregator's own fee costs almost no gas: the same 1M USDC loan on mainnet used 326,024 gas
-with the fee off and 326,348 with it on (the borrower holding a little USDC in both cases).
+The aggregator's own fee costs almost no gas: the same 1M USDC loan on mainnet used 323,219 gas
+with the fee off and 323,543 with it on (the borrower holding a little USDC in both cases).

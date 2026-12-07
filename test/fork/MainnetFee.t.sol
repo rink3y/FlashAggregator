@@ -179,13 +179,23 @@ contract MainnetFeeForkTest is MainnetBase {
     }
 
     /// Fees held are still all there after other people's loans of every size.
-    function test_fork_fee_halfOfEverything() public onFork {
+    function test_fork_fee_aQuarterOfEverything() public onFork {
         _addAll();
         _setFee(MAX);
         address[] memory tokens = new address[](4);
         uint256[] memory amounts = new uint256[](4);
         (tokens[0], tokens[1], tokens[2], tokens[3]) = (USDC, USDT, DAI, NATIVE);
-        for (uint256 r; r < 4; ++r) amounts[r] = agg.available(tokens[r]) / 4;
+        // A lender serves one token per loan, so size each token on what the
+        // ones before it leave.
+        address[] memory taken = new address[](0);
+        for (uint256 r; r < 4; ++r) {
+            amounts[r] = agg.availableWith(tokens[r], taken) / 4;
+            (FlashAggregator.Leg[] memory legs,) = agg.planWith1(tokens[r], amounts[r], taken);
+            address[] memory next = new address[](taken.length + legs.length);
+            for (uint256 i; i < taken.length; ++i) next[i] = taken[i];
+            for (uint256 i; i < legs.length; ++i) next[taken.length + i] = legs[i].lender;
+            taken = next;
+        }
         uint256[] memory first = _honest(tokens, amounts);
         uint256[] memory second = _honest(tokens, amounts);
         for (uint256 r; r < 4; ++r) {
