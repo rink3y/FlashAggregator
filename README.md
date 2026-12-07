@@ -1,45 +1,33 @@
 # FlashAggregator
 
-Borrow one token or several from many flash-loan lenders at once, cheapest first, in a single
-transaction.
+One call borrows one token or several from every flash-loan lender you have registered, cheapest
+lender first, and hands the lot to your contract.
 
 ```
 borrow(tokens, amounts, strategy, data)
-```
-
-`tokens` and `amounts` are lists of the same length: one entry per asset you want. Everything
-arrives in your strategy together, in **one** call. A list of one is a loan of one token; there is
-no upper limit on the length.
-
-- `tokens[i]` = any registered token (a WETH, USDC, USDT, ...): the strategy receives that token.
-- `tokens[i]` = `0x0000000000000000000000000000000000000000`: **native**. The strategy is handed
-  one sum of native ETH and pays back native ETH. It comes from two kinds of lender, mixed,
-  cheapest first:
-  - lenders that hold native ETH itself (Uniswap V4, PancakeSwap Infinity, Bancor): their ETH is
-    borrowed as it is and paid back as it is;
-  - every token registered as wrapped-native: borrowed as WETH, unwrapped for the strategy, wrapped
-    again and repaid to each lender in the WETH it lent.
-- A token may appear once. Native ETH and WETH are different entries and can be borrowed together.
-
-```
 borrowWith(tokens, amounts, strategy, data, maxFees, skip)
 ```
 
-The same loan with two guards: it reverts if the fee of `tokens[i]` would be above `maxFees[i]`,
-and it never borrows from the lenders listed in `skip`. Both are optional: pass an empty list for
-either one (`borrow` has neither).
+`tokens` and `amounts` are lists of equal length, one entry per asset. A list of one is an ordinary
+single-token loan, and the list has no length limit. `strategy` is your contract. The aggregator
+calls its `execute(...)` once, with everything already there.
 
-Examples, as a contract would call it:
+`borrowWith` adds two guards. It reverts if the fee on `tokens[i]` comes out above `maxFees[i]`,
+and it never borrows from a lender listed in `skip`. Pass an empty list to leave either one out.
+
+1,000,000 USDC:
 
 ```solidity
-// 1,000,000 USDC
 address[] memory tokens = new address[](1);
 uint256[] memory amounts = new uint256[](1);
 tokens[0] = USDC;
 amounts[0] = 1_000_000e6;
 aggregator.borrow(tokens, amounts, address(this), "");
+```
 
-// 1,000,000 USDC + 500 WETH + 200 native ETH, all at once
+1,000,000 USDC, 500 WETH and 200 native ETH in the same loan:
+
+```solidity
 address[] memory tokens = new address[](3);
 uint256[] memory amounts = new uint256[](3);
 (tokens[0], tokens[1], tokens[2]) = (USDC, WETH, address(0));
@@ -47,124 +35,141 @@ uint256[] memory amounts = new uint256[](3);
 aggregator.borrow(tokens, amounts, address(this), "");
 ```
 
-**A lender is used once per loan.** Most lenders are locked while a loan from them is open, so a
-lender that already lends one of your tokens is not asked for another one, even if it holds both
-(the USDC/WETH pool lends USDC *or* WETH, not both; so does Aave, Balancer, Morpho, ...). The tokens
-are served in the order you list them: the first one picks its lenders first, the next one picks
-from what is left. So when two tokens share lenders, the later one can cost more, or get less, than
-it would alone. `plan` and `quote` take the same lists and tell you exactly what you will get.
+The contracts have not been audited.
 
-Nothing is hardcoded. The core contract knows no protocol and no address. Everything is added by the owner:
+## Native ETH
 
-| What | How | Meaning |
-|---|---|---|
-| a token | `addToken(token, wrappedNative)` | this token can be borrowed (`wrappedNative = true` for a WETH) |
-| a source | `addSource(token, adapter, lender, param)` | "this lender can lend this token, through this adapter" |
-| a lender of native ETH | `addSource(address(0), adapter, lender, 0)` | "this lender holds native ETH itself and can lend it" (no `addToken` needed) |
-| a protocol | deploy an adapter contract | the core contract never changes |
+`address(0)` in `tokens` means the chain's own coin: ETH, BNB and so on. Your strategy receives one
+sum of it and repays the same way. The aggregator collects that sum from two kinds of lender,
+cheapest first:
 
-## How it is built
+- Uniswap V4, PancakeSwap Infinity and Bancor hold ETH itself. It is borrowed as ETH and repaid as
+  ETH.
+- Every token registered as wrapped-native is borrowed as WETH and unwrapped for the strategy. On
+  the way back the aggregator wraps it again and repays each lender in the WETH it lent.
+
+Native ETH and WETH count as different tokens, so one loan can ask for both. A token can appear in
+the list once.
+
+## One lender, one token per loan
+
+Most lenders lock themselves while a loan from them is open. The aggregator therefore borrows from
+each lender once per loan. A USDC/WETH pool lends USDC or WETH in a given loan, and so do Aave,
+Balancer and Morpho, which hold both.
+
+Tokens choose their lenders in list order. The first token takes the cheapest lenders it can and
+the second chooses from what remains, so a token that shares lenders with an earlier one can cost
+more, or get less, than it would alone. `plan` and `quote` take the same lists as `borrow` and
+return what the loan would use.
+
+## The registry
+
+The core contract contains no protocol and no address. The owner adds everything after deployment:
+
+| To add | Call |
+|---|---|
+| a token | `addToken(token, wrappedNative)`, with `wrappedNative = true` for a WETH |
+| a lender of that token | `addSource(token, adapter, lender, param)` |
+| a lender of native ETH | `addSource(address(0), adapter, lender, 0)`, no `addToken` needed |
+| a protocol | deploy its adapter; the core stays as it is |
+
+## Layout
 
 ```
 src/
   FlashAggregator.sol        the core: registry, planning, nested borrowing, repayment
   interfaces/
-    IFlashStrategy.sol       what YOUR contract implements to receive a loan
+    IFlashStrategy.sol       what your contract implements to receive a loan
     IFlashAdapter.sol        what an adapter implements
     IFlashCore.sol           what an adapter needs from the core
   adapters/
-    BaseAdapter.sol          shared plumbing for all adapters
-    UniswapV2Adapter.sol     Uniswap V2 + forks (Sushi, Pancake V2, ...)
-    UniswapV3Adapter.sol     Uniswap V3 + forks (Pancake V3, ...)
+    BaseAdapter.sol          code shared by all adapters
+    UniswapV2Adapter.sol     Uniswap V2 and forks (Sushi, Pancake V2, ...)
+    UniswapV3Adapter.sol     Uniswap V3 and forks (Pancake V3, Slipstream, ...)
     UniswapV4Adapter.sol     Uniswap V4 PoolManager
     SolidlyAdapter.sol       Solidly-style pools (Velodrome, Aerodrome, Thena, ...)
-    AlgebraAdapter.sol       Algebra pools (QuickSwap V3, Thena Fusion, Camelot V3, ...)
+    AlgebraAdapter.sol       Algebra pools (QuickSwap V3, Thena Fusion, Camelot, ...)
     PancakeInfinityAdapter.sol  PancakeSwap Infinity Vault
     EulerV2Adapter.sol       Euler V2 vaults
     BancorV3Adapter.sol      Bancor V3
-    BalancerV2Adapter.sol    Balancer V2 Vault + forks
+    BalancerV2Adapter.sol    Balancer V2 Vault and forks
     BalancerV3Adapter.sol    Balancer V3 Vault
-    AaveV3Adapter.sol        Aave V3 Pool + forks (Spark, ...)
-    ERC3156Adapter.sol       any ERC-3156 lender (Maker DAI flash mint, ...)
+    AaveV3Adapter.sol        Aave V3 Pool and forks (Spark, ...)
+    ERC3156Adapter.sol       any ERC-3156 lender (Maker's DAI flash mint, ...)
     MorphoAdapter.sol        Morpho Blue
   libraries/SafeToken.sol    transfers that also work with USDT
 script/Deploy.s.sol          deploys and registers everything in config/sources.json
-config/sources.json          YOUR chain's tokens and pools — the only place addresses live
+config/sources.json          your chain's tokens and pools, the only file with addresses in it
 ```
 
-One loan, step by step:
+A loan runs in four steps:
 
-1. For each token in turn, the core asks every source of it what it can lend and at what price,
-   skips empty or broken ones and the lenders already chosen for an earlier token, and sorts the
-   rest cheapest first (bigger first on a tie).
-2. It fills each amount greedily and opens all the loans nested, one inside the other, so
-   everything is in hand at once.
-3. In the deepest frame it sends every amount to your strategy and calls `execute(...)` once.
-4. It checks that every token came back with its fee, and repays principal + fee to every lender
-   as the stack unwinds.
+1. For each token in turn, the core asks every source of that token how much it can lend and at
+   what price. It drops empty or broken sources and lenders an earlier token already took, then
+   sorts the rest cheapest first, bigger first on a tie.
+2. It fills each amount from the top of that list and opens the loans nested, one inside the
+   other, so all the money is out at the same moment.
+3. In the deepest frame it sends everything to your strategy and calls `execute(...)` once.
+4. It checks that every token came back with its fee, then repays each lender as the stack unwinds.
 
 ## Supported lenders
 
-| Adapter | `lender` is | `param` | Fee | Tested against the live contracts of |
+| Adapter | `lender` is | `param` | Fee | Run against the live contracts of |
 |---|---|---|---|---|
-| `UniswapV2Adapter` | the pair | swap fee in ppm, `0` = 3000 (0.30%) | pair fee (0.30% is really 0.3009%) | Uniswap V2, SushiSwap (Ethereum); PancakeSwap V2 with `param` 2500 (BNB Chain); Camelot V2 (Arbitrum) |
-| `UniswapV3Adapter` | the pool | `0` = the pool's `fee()`, read for every loan; non-zero = a fixed fee in ppm | pool fee | Uniswap V3 (Ethereum, Base); PancakeSwap V3 (Ethereum, BNB Chain); Aerodrome Slipstream (Base); Velodrome Slipstream (Optimism); Shadow (Sonic) |
-| `UniswapV4Adapter` | the PoolManager | `0` | free | Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), tokens and **native ETH / BNB** |
-| `SolidlyAdapter` | the pool, volatile or stable | `0` | the fee the DEX's factory sets, read for every loan | Aerodrome, Equalizer (Base); Velodrome V1 and V2 (Optimism); Thena (BNB Chain) |
-| `AlgebraAdapter` | the pool | `0` = worked out by the adapter; non-zero = a fixed flash fee in ppm | Integral: flat 0.01%. V1: the pool's current swap fee, read for every loan | QuickSwap V3 (Polygon); Thena Fusion (BNB Chain); Camelot V4 (Arbitrum) and SwapX (Sonic), both Integral; Camelot V3 with `param` 100 (Arbitrum) |
-| `PancakeInfinityAdapter` | the Vault | `0` | free | PancakeSwap Infinity (BNB Chain, Base), tokens and **native BNB / ETH** |
-| `BalancerV2Adapter` | the Vault | `0` | protocol flash fee (usually 0) | Balancer V2 (Ethereum, Base, Arbitrum) |
+| `UniswapV2Adapter` | the pair | swap fee in ppm, `0` = 3000 (0.30%) | the pair's fee (0.30% works out at 0.3009%) | Uniswap V2, SushiSwap (Ethereum); PancakeSwap V2 with `param` 2500 (BNB Chain); Camelot V2 (Arbitrum) |
+| `UniswapV3Adapter` | the pool | `0` = the pool's `fee()`, read on every loan; otherwise a fixed fee in ppm | the pool's fee | Uniswap V3 (Ethereum, Base); PancakeSwap V3 (Ethereum, BNB Chain); Aerodrome Slipstream (Base); Velodrome Slipstream (Optimism); Shadow (Sonic) |
+| `UniswapV4Adapter` | the PoolManager | `0` | free | Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), tokens and native ETH / BNB |
+| `SolidlyAdapter` | the pool, volatile or stable | `0` | whatever the DEX's factory sets, read on every loan | Aerodrome, Equalizer (Base); Velodrome V1 and V2 (Optimism); Thena (BNB Chain) |
+| `AlgebraAdapter` | the pool | `0` = the adapter works it out; otherwise a fixed flash fee in ppm | Integral: flat 0.01%. V1: the pool's current swap fee, read on every loan | QuickSwap V3 (Polygon); Thena Fusion (BNB Chain); Camelot V4 (Arbitrum) and SwapX (Sonic), both Integral; Camelot V3 with `param` 100 (Arbitrum) |
+| `PancakeInfinityAdapter` | the Vault | `0` | free | PancakeSwap Infinity (BNB Chain, Base), tokens and native BNB / ETH |
+| `BalancerV2Adapter` | the Vault | `0` | the protocol flash fee (0 on Ethereum) | Balancer V2 (Ethereum, Base, Arbitrum) |
 | `BalancerV3Adapter` | the Vault | `0` | free | Balancer V3 (Ethereum, Base, Arbitrum) |
 | `AaveV3Adapter` | the Pool | `0` | `FLASHLOAN_PREMIUM_TOTAL` | Aave V3 (Ethereum, Base, Arbitrum, BNB Chain); Spark (Ethereum) |
 | `MorphoAdapter` | the Morpho contract | `0` | free | Morpho Blue (Ethereum, Base) |
-| `EulerV2Adapter` | the vault (one per token) | `0` | free | Euler V2 (Ethereum) |
-| `BancorV3Adapter` | the BancorNetwork | `0` | Bancor's flash-loan fee for the token (0 today) | Bancor V3 (Ethereum), tokens and **native ETH** |
-| `ERC3156Adapter` | the lender | `0` | `flashFee()` | MakerDAO's DAI flash mint, Aave's GHO flash minter (Ethereum) |
+| `EulerV2Adapter` | the vault, one per token | `0` | free | Euler V2 (Ethereum) |
+| `BancorV3Adapter` | the BancorNetwork | `0` | Bancor's flash-loan fee for the token (0 in December 2026) | Bancor V3 (Ethereum), tokens and native ETH |
+| `ERC3156Adapter` | the lender | `0` | `flashFee()` | Maker's DAI flash mint, Aave's GHO flash minter (Ethereum) |
 
-Every adapter has been run against the live contracts on a fork of the chain named (see
-[Tests](#tests)). The same protocol on another chain, or another fork of it, can differ in small
-ways. **Before trusting an adapter with real money on your chain, run one small borrow through it
-there.**
+Each adapter ran against the live contracts on a fork of the chains named. The same protocol on
+another chain, or another fork of it, can differ in small ways. Run one small borrow through an
+adapter on your chain before you trust it with real money.
 
-**Native ETH from the lenders that hold it.** Uniswap V4 and PancakeSwap Infinity pools, and
-Bancor, keep the chain's real coin, not its wrapped token. Register the same lender address a second
-time, for `address(0)`, and that coin is lent as it is: no `withdraw()`, no `deposit()`. Live, right
-now: 41,800 ETH in Uniswap V4 on Ethereum, 6,500 on Base, 4,300 on Arbitrum; 14,500 BNB in Uniswap V4
-and 7,500 BNB in PancakeSwap Infinity on BNB Chain; 1,140 ETH in Bancor. Every other adapter refuses
-to be registered for `address(0)`.
+Uniswap V4, PancakeSwap Infinity and Bancor keep the chain's coin itself. Register the same lender
+address a second time, for `address(0)`, and the aggregator lends that coin with no `withdraw()` or
+`deposit()` in between. In December 2026 Uniswap V4 held 41,800 ETH on Ethereum, 6,500 on Base and
+4,300 on Arbitrum. On BNB Chain it held 14,500 BNB and PancakeSwap Infinity 7,500. Bancor held
+1,140 ETH. The other ten adapters refuse `address(0)`.
 
-Which adapter for a fork:
+### Picking an adapter for a fork
 
-- **A Uniswap V2 fork with a fixed fee** (Sushi, Pancake V2, ...): `UniswapV2Adapter`, with the fee
-  as `param`. A renamed callback is fine.
-- **A Solidly fork** (stable and volatile pools, fee set by the factory): `SolidlyAdapter`. Deploy
-  one per DEX, giving it that DEX's pool factory; it then follows fee changes by itself. It
-  understands the three ways these factories report a fee: `getFee(pool, stable)` and
-  `getFee(stable)` in basis points, and Equalizer's `getRealFee(pool)`.
-  `UniswapV2Adapter` with the fee as `param` also drives these pools, but the loan reverts as soon
-  as the DEX raises the fee.
-- **A Uniswap V3 fork** (Pancake V3, Slipstream, Shadow, ...): `UniswapV3Adapter`. On several of
-  these the fee changes from minute to minute, which is why it is read for every loan.
-- **An Algebra pool** (no fee tiers): `AlgebraAdapter` with `param` 0. The one exception found is
-  Camelot V3, an older fork that charges a flat 0.01%: use `param` 100. Told the wrong fee, the
-  adapter reverts with `FeeTooHigh` or pays the pool more than it asked; it never takes the
-  difference from anywhere else.
-- **Euler V2:** every vault is its own lender, for its one token. Add the vaults you want.
-- **Bancor V3:** `BancorV3Adapter` is deployed with the addresses of Bancor's network, vault and
-  settings contracts, because the network does not report them.
+- A Uniswap V2 fork with a fixed fee (Sushi, Pancake V2): `UniswapV2Adapter`, with the fee as
+  `param`. A renamed callback is fine.
+- A Solidly fork, where the factory sets the fee: `SolidlyAdapter`. Deploy one per DEX and give it
+  that DEX's pool factory. It follows fee changes by itself and understands the three ways these
+  factories report a fee: `getFee(pool, stable)`, `getFee(stable)`, and Equalizer's
+  `getRealFee(pool)`. `UniswapV2Adapter` with a fixed `param` also drives these pools, but its
+  loans revert as soon as the DEX raises the fee.
+- A Uniswap V3 fork (Pancake V3, Slipstream, Shadow): `UniswapV3Adapter` with `param` 0. Several
+  of these change their fee from minute to minute, so the adapter reads it on every loan.
+- An Algebra pool: `AlgebraAdapter` with `param` 0. Camelot V3 is the one exception found. It is an
+  older fork that charges a flat 0.01%, so use `param` 100. Given the wrong fee, the adapter
+  reverts with `FeeTooHigh` or overpays the pool. It never takes the difference from anywhere else.
+- Euler V2: every vault is its own lender, for its one token. Add the vaults you want.
+- Bancor V3: `BancorV3Adapter` takes the addresses of Bancor's network, vault and settings
+  contracts in its constructor, because the network does not report them.
 
-Not supported, and why:
+### Not supported
 
-- **Uniswap V1** has no flash loans or flash swaps at all. No contract can borrow from it.
-- **Aave V4** (live on Ethereum since March 2026): its Hub contract has no flash-loan function, and
-  its launch notes say flash loans were not enabled at launch. There is nothing to borrow from yet.
-- **Ramses-style pairs** (the factory has `pairFee`): they let a flash swap go without the fee the
-  factory reports, so planning that fee would overpay. `SolidlyAdapter` refuses them.
-- **Curve's crvUSD flash lender** is an ERC-3156 lender but lends nothing at the moment (its limit
-  is 0), so it could not be tested.
-- **Fee-on-transfer and rebasing tokens** break the accounting of any flash loan; don't register them.
+- Uniswap V1 has no flash loans or flash swaps.
+- Aave V4 went live on Ethereum in March 2026 without flash loans. Its Hub contract has no
+  flash-loan function.
+- Ramses-style pairs (the factory has `pairFee`) accept a flash swap without the fee the factory
+  reports, so planning that fee would overpay. `SolidlyAdapter` refuses them.
+- Curve's crvUSD flash lender speaks ERC-3156 but its limit was 0 when checked, so it went
+  untested.
+- Fee-on-transfer and rebasing tokens break flash-loan accounting. Do not register them.
 
-## Use it
+## Install and test
 
 ```bash
 npm install
@@ -182,55 +187,56 @@ npm run test:all
 npm run test:fork
 ```
 
-`npm install` brings Foundry with it; `npm run forge -- <args>` runs it. If you already have Foundry
+`npm install` brings Foundry with it, and `npm run forge -- <args>` runs it. With Foundry already
 installed, plain `forge <args>` does the same.
 
-The first test run uses the `paris` EVM (works on every chain). The second uses Cancun, which the
-real Uniswap V4 PoolManager needs; on `paris` those two tests are skipped. The third runs the
-tests against the live chains as they are right now (Ethereum, Base, Optimism, BNB Chain, Polygon,
-Arbitrum, Sonic) through public RPCs. To use your own, set `ETH_RPC_URL`, `BASE_RPC_URL`,
-`OPTIMISM_RPC_URL`, `BSC_RPC_URL`, `POLYGON_RPC_URL`, `ARBITRUM_RPC_URL` or `SONIC_RPC_URL`;
-`FORK_BLOCK` pins the Ethereum block. A public RPC sometimes drops a request; run it again.
+`npm test` compiles for the `paris` EVM, which every chain supports. `npm run test:all` uses
+Cancun, which the real Uniswap V4 PoolManager needs; on `paris` those tests are skipped.
+`npm run test:fork` runs against Ethereum, Base, Optimism, BNB Chain, Polygon, Arbitrum and Sonic
+as they are at that moment, through public RPCs. Set `ETH_RPC_URL`, `BASE_RPC_URL`,
+`OPTIMISM_RPC_URL`, `BSC_RPC_URL`, `POLYGON_RPC_URL`, `ARBITRUM_RPC_URL` or `SONIC_RPC_URL` to use
+your own. `FORK_BLOCK` pins the Ethereum block. A public RPC drops a request now and then; run the
+suite again.
 
-### Deploy
+## Deploy
 
-Put your chain's tokens and pools in `config/sources.json` (it ships with the two WETHs and 16 pools
-from the original contract), then:
+Put your chain's tokens and pools in `config/sources.json`. It ships with the two WETHs and 16
+pools of the contract this project started from.
 
 ```bash
 npm run forge -- script script/Deploy.s.sol --rpc-url <RPC> --private-key <KEY> --broadcast
 ```
 
-Every pool is checked on-chain while it is registered (has code, right type, really holds that
-token). If one is wrong the deploy reverts with `BadSource(address, reason)`.
+Registration checks every pool on-chain: it has code, it is the right type, and it holds the
+token. A wrong one reverts the deploy with `BadSource(address, reason)`.
 
-Contracts are compiled for the `paris` EVM by default so they deploy on any chain.
+The contracts compile for `paris` by default, so they deploy on any chain.
 
-### Add things later
+## Owner calls
 
-These use `cast`, which comes with a normal Foundry install (https://getfoundry.sh); any wallet or
-block explorer that can call a contract function works just as well.
+The commands below use `cast`, which comes with a normal Foundry install (https://getfoundry.sh).
+A wallet or a block explorer that can call a contract function does the same job.
 
-A new token (second argument `true` only for a WETH-style token):
+Add a token. The second argument is `true` only for a WETH-style token:
 
 ```bash
 cast send <AGGREGATOR> "addToken(address,bool)" <USDC> false --rpc-url <RPC> --private-key <KEY>
 ```
 
-A new pool for it (`param` 0 = default):
+Add a pool for it, with `param` 0 for the default:
 
 ```bash
 cast send <AGGREGATOR> "addSource(address,address,address,uint96)" <USDC> <V3_ADAPTER> <POOL> 0 --rpc-url <RPC> --private-key <KEY>
 ```
 
-A lender of native ETH (the PoolManager of Uniswap V4, the Vault of PancakeSwap Infinity, Bancor's
-network), registered for `address(0)`:
+Add a lender of native ETH (Uniswap V4's PoolManager, PancakeSwap Infinity's Vault, Bancor's
+network) by registering it for `address(0)`:
 
 ```bash
 cast send <AGGREGATOR> "addSource(address,address,address,uint96)" 0x0000000000000000000000000000000000000000 <V4_ADAPTER> <POOL_MANAGER> 0 --rpc-url <RPC> --private-key <KEY>
 ```
 
-A new protocol — deploy its adapter once, then add sources that use it:
+Add a protocol by deploying its adapter once, then adding sources that use it:
 
 ```bash
 npm run forge -- create src/adapters/BalancerV2Adapter.sol:BalancerV2Adapter --rpc-url <RPC> --private-key <KEY> --broadcast --constructor-args <AGGREGATOR>
@@ -240,75 +246,81 @@ npm run forge -- create src/adapters/BalancerV2Adapter.sol:BalancerV2Adapter --r
 cast send <AGGREGATOR> "addSource(address,address,address,uint96)" <USDC> <BALANCER_ADAPTER> <VAULT> 0 --rpc-url <RPC> --private-key <KEY>
 ```
 
-`SolidlyAdapter` takes one more constructor argument, the DEX's pool factory:
+`SolidlyAdapter` takes a second constructor argument, the DEX's pool factory:
 
 ```bash
 npm run forge -- create src/adapters/SolidlyAdapter.sol:SolidlyAdapter --rpc-url <RPC> --private-key <KEY> --broadcast --constructor-args <AGGREGATOR> <POOL_FACTORY>
 ```
 
-`BancorV3Adapter` takes Bancor's three contracts (on Ethereum: network
-`0xeEF417e1D5CC832e619ae18D2F140De2999dD4fB`, vault `0x649765821D9f64198c905eC0B2B037a4a52Bc373`,
-settings `0x83E1814ba31F7ea95D216204BB45FE75Ce09b14F`):
+`BancorV3Adapter` takes Bancor's three contracts. On Ethereum they are network
+`0xeEF417e1D5CC832e619ae18D2F140De2999dD4fB`, vault `0x649765821D9f64198c905eC0B2B037a4a52Bc373`
+and settings `0x83E1814ba31F7ea95D216204BB45FE75Ce09b14F`:
 
 ```bash
 npm run forge -- create src/adapters/BancorV3Adapter.sol:BancorV3Adapter --rpc-url <RPC> --private-key <KEY> --broadcast --constructor-args <AGGREGATOR> <NETWORK> <VAULT> <SETTINGS>
 ```
 
-Also: `addSources(...)` (batch), `removeSource(token, lender)`, `removeToken(token)`,
-`setMinLiquidity(token, min)`, `setAggregatorFee(fee)`, `transferOwnership(newOwner)` +
-`acceptOwnership()`, `rescue(token, to, amount)`.
+The rest of the owner's functions: `addSources(...)` for a batch, `removeSource(token, lender)`,
+`removeToken(token)`, `setMinLiquidity(token, min)`, `setAggregatorFee(fee)`,
+`transferOwnership(newOwner)` followed by `acceptOwnership()`, and `rescue(token, to, amount)`.
 
-`setMinLiquidity(token, min)` makes the aggregator ignore sources of `token` that can lend less than
-`min` right now. Every lender in a loan costs gas, and anyone can send 1 wei to an empty lender to
-make it join a loan. Set it to an amount not worth a lender's gas (for example 1 USDC = `1000000`).
-The default, 0, ignores nothing.
+`setMinLiquidity(token, min)` makes the aggregator ignore sources of `token` that can lend less
+than `min` at that moment. Every lender in a loan costs gas, and anyone can send 1 wei to an empty
+lender to pull it into a loan. Set `min` to an amount that is not worth a lender's gas, for example
+1 USDC (`1000000`). The default is 0 and ignores nothing.
 
-### The aggregator's own fee
+## The aggregator's fee
 
-Off by default. The owner can switch it on, anywhere from 0 to 0.001% of the amount borrowed, and
-never higher: the ceiling is a constant in the contract (`MAX_AGGREGATOR_FEE`), so no owner can
-raise it.
+The aggregator charges nothing by default. The owner can set a fee between 0 and 0.001% of the
+amount borrowed. The ceiling is the constant `MAX_AGGREGATOR_FEE`, so no owner can go above it.
 
 ```solidity
-aggregator.setAggregatorFee(1e13);              // 0.001%, the most there is. Scaled by 1e18; 0 = off
-aggregator.rescue(USDC, treasury, amount);       // take out USDC fees collected so far
-aggregator.rescue(address(0), treasury, amount); // and native ETH ones
+aggregator.setAggregatorFee(1e13);
+aggregator.rescue(USDC, treasury, amount);
+aggregator.rescue(address(0), treasury, amount);
 ```
 
-- It is charged on top of the lenders' fees and is part of the `fees` your strategy is told, of
-  `quote()` and of `maxFees`. A strategy needs no change. 0.001% of 1,000,000 USDC is 10 USDC.
-- It is taken in the coin that was borrowed (native ETH for a native loan), rounded down, and stays
-  in the aggregator until the owner takes it out with `rescue(token, to, amount)`. What has been
-  collected is simply the aggregator's balance of that coin.
-- Only the owner can take it out, and not during a loan. Nobody else can move it, and a borrower cannot
-  count it towards a repayment: what the aggregator already holds is set aside before the strategy
-  runs, and the strategy must bring back everything borrowed plus the fees on top of it.
+The rate is scaled by 1e18: `1e13` is 0.001%, the maximum, and 0 switches the fee off. At the
+maximum, a loan of 1,000,000 USDC pays 10 USDC.
 
-### Read-only helpers
+The fee comes on top of the lenders' fees. It is included in the `fees` your strategy receives, in
+`quote()` and in the `maxFees` check, so a strategy needs no change. The aggregator takes it in the
+coin that was borrowed (ETH for a native loan), rounded down, and keeps it in its own balance.
 
-Use `address(0)` for the combined native book. `tokens` and `amounts` are the same lists you would
-give to `borrow`.
+The owner withdraws collected fees with `rescue`, as in the last two lines above, and only between
+loans. A borrower cannot use them to repay. The aggregator records its balance of each token while
+it holds the borrowed money, sends that money to the strategy, and after `execute` requires the
+recorded balance plus the fee.
+
+## Views
+
+`tokens` and `amounts` are the lists you would give to `borrow`. `address(0)` stands for native
+ETH from all its lenders combined.
 
 | Call | Returns |
 |---|---|
-| `quote(tokens, amounts)` | for each token, the total you must pay back (amount + all its fees) |
-| `plan(tokens, amounts)` | the exact lenders, amounts and fees a borrow would use (`index` = which of your tokens a lender serves), and the fee per token |
-| `available(token)` | the most you can borrow of one token right now, borrowed alone |
-| `quoteWith(tokens, amounts, skip)` | `quote`, leaving out the lenders in `skip` |
-| `planWith(tokens, amounts, skip)` | `plan`, leaving out the lenders in `skip` |
-| `availableWith(token, skip)` | `available`, leaving out the lenders in `skip` |
+| `quote(tokens, amounts)` | for each token, the total to pay back: amount plus all fees |
+| `plan(tokens, amounts)` | the lenders, amounts and fees a borrow would use, and the fee per token. `index` says which of your tokens a lender serves |
+| `available(token)` | the most you can borrow of one token at that moment, borrowed alone |
+| `quoteWith(tokens, amounts, skip)` | `quote` without the lenders in `skip` |
+| `planWith(tokens, amounts, skip)` | `plan` without the lenders in `skip` |
+| `availableWith(token, skip)` | `available` without the lenders in `skip` |
 | `tokens()`, `sources(token)`, `sourceCount(token)` | the registry |
 
-`available` is for one token on its own. To see what is left for a second token after a first one,
+`available` looks at one token on its own. To see what is left for a second token after a first,
 pass the lenders `plan` chose for the first as `skip` to `availableWith`.
 
-## Write a strategy
+## Writing a strategy
 
 ```solidity
 import {IFlashStrategy} from "./interfaces/IFlashStrategy.sol";
 
 contract MyStrategy is IFlashStrategy {
     address immutable AGGREGATOR;
+
+    constructor(address aggregator) {
+        AGGREGATOR = aggregator;
+    }
 
     function execute(
         address initiator,
@@ -317,13 +329,10 @@ contract MyStrategy is IFlashStrategy {
         uint256[] calldata fees,
         bytes calldata data
     ) external payable {
-        // Anyone can call borrow() and name your contract. Without this check
-        // a stranger can make your strategy pay their fees.
         require(msg.sender == AGGREGATOR && initiator == address(this));
 
-        // ... everything you borrowed is here now: use it ...
+        _trade(tokens, amounts, data);
 
-        // give every token back with its fee
         for (uint256 i; i < tokens.length; ++i) {
             if (tokens[i] == address(0)) {
                 (bool ok,) = payable(msg.sender).call{value: amounts[i] + fees[i]}("");
@@ -336,178 +345,190 @@ contract MyStrategy is IFlashStrategy {
 }
 ```
 
-`execute` is called once per loan. The three lists are in the order you gave to `borrow`; a loan of
-one token has lists of length 1. Native ETH arrives as the `msg.value` of the call.
+Keep the `require`. Anyone can call `borrow()` and name your contract as the strategy, and without
+that check a stranger can make it pay their fees.
 
-Things to know:
+`_trade` stands for whatever you do with the money. By the time `execute` runs, every token is in
+your contract and native ETH has arrived as `msg.value`. The three lists are in the order you gave
+to `borrow`. Before returning, send `amounts[i] + fees[i]` of each token back to `msg.sender`. USDT
+returns nothing from `transfer`, so use a safe-transfer library for it;
+`src/libraries/SafeToken.sol` is one.
 
-- **A lender lends one token per loan.** See the top of this page. If the plan for your second
-  token says `NotEnoughLiquidity(token, requested, available)`, the lenders it needed are already
-  lending an earlier token: change the order, ask for less, or register more lenders.
-- **A lender is locked while its loan is open.** Put the lenders your strategy trades on in `skip`
-  when you call `borrowWith`; `skip` counts for every token in the loan. A `skip` entry is a lender's address, so how much you give up depends
-  on how the protocol is built:
+### Locked lenders
 
-  | Lender | What is locked during its loan | What to skip if you trade there |
-  |---|---|---|
-  | Uniswap V2 / V3 forks, Algebra, Solidly pairs | only that pool | only that pool; the DEX's other pools still lend |
-  | Euler V2 | only that vault | that vault |
-  | Balancer V2, Bancor V3 | the whole contract, every pool in it | the Vault / the network |
-  | Uniswap V4, PancakeSwap Infinity | nothing: the contract is open, but cannot be opened twice | nothing if your strategy calls it directly; the contract if you go through a router |
-  | Balancer V3 | nothing: the Vault is open and can be opened again | nothing, even through Balancer's own Router |
-  | Aave, Morpho | nothing | nothing |
-  | Maker's flash mint (ERC-3156) | only a second loan from it | nothing: it has no pools |
+A lender is locked while its loan is open. If your strategy trades on a lender, put that lender in
+`skip` when you call `borrowWith`. `skip` applies to every token in the loan. An entry is a
+lender's address, so what you give up depends on how the protocol is built:
 
-  A contract that holds every pool lends from one shared balance and has one lock, so there is no
-  single pool inside it to skip. It is also one lender in the registry: skipping it leaves all the
-  others. Every row is tested against the live contracts (`test/fork/Locks.t.sol`, and
-  `test/fork/Mainnet.t.sol` for Uniswap V2, Uniswap V4 and Balancer V2).
-- **The fee is decided when the transaction runs**, not when you called `quote()`. If the cheap
-  liquidity is gone by then (someone can remove it on purpose), the same call costs more. Pass
-  `maxFees` (one limit per token) to `borrowWith`, or check `fees` inside your strategy.
-- **A lender that is paused still reports its balance**, so a loan that includes it reverts. Skip
-  it with `borrowWith` until the owner removes it with `removeSource`.
-- **Native mode uses each lender once**, even one that holds two different WETHs, or native ETH
-  and a WETH (Uniswap V4 lends its ETH or its WETH in a loan, whichever covers more), so the native
-  book can be a little smaller than everything added together.
-- **Free ETH that needs no unwrapping goes first.** Among lenders at the same price, the one that
-  covers more of the loan is used first; when two cover it equally, the lender of native ETH itself
-  wins, because unwrapping and re-wrapping WETH costs gas. On Ethereum a native loan up to what
-  Uniswap V4 holds comes straight from it. With only that one lender registered, 1,000 ETH cost
-  102k gas straight from V4, against 192k and 223k borrowed as WETH from Balancer and Morpho.
-- **That lender is then taken for the rest of the loan.** In a loan of native ETH and tokens, ETH
-  from Uniswap V4 means a later token cannot use V4. List first the token that most needs a
-  particular lender, and look at `plan` before you send.
-- **Every extra lender costs gas and call depth, and so does every extra token**: each token's
-  sources are all asked what they can lend. A loan spread over many small pools is expensive; a
-  strategy that needs a lot of gas should not be run through 15 lenders. See [Gas](#gas).
-- **Your strategy may use an unlocked lender itself.** While a Uniswap V4, Balancer V3 or
-  PancakeSwap Infinity loan is open, your strategy can `take` / `sendTo` more from the same
-  contract and swap on any of its pools by calling it directly, as long as it settles its own side.
-  Tested live with a real round trip during a loan from the same contract: 100,000 USDC to ETH and
-  back on Uniswap V4, 1,000 USDT to BNB and back on PancakeSwap Infinity, 5 osETH on Balancer V3.
-  A router is different. On Uniswap V4 it calls `unlock`, which fails with `AlreadyUnlocked()`, and
-  on Infinity it calls `lock`, which fails with `LockerAlreadySet()`, until the contract is in
-  `skip`. Balancer V3 lets its Vault be opened again, so Balancer's own Router works during the
-  loan. Settling anything on the adapter's behalf makes the lender reject the whole transaction.
-- **Balancer has its V3 pools paused on Ethereum right now** (the four checked all are). The Vault
-  still lends what it holds, but nobody can trade on a paused pool, with or without a loan. The
-  Balancer V3 trading test shows the refusal, then unpauses one pool in the fork the way Balancer's
-  governance would.
+| Lender | Locked during its loan | Skip if you trade there |
+|---|---|---|
+| Uniswap V2 / V3 forks, Algebra, Solidly pairs | that pool | that pool; the DEX's other pools still lend |
+| Euler V2 | that vault | that vault |
+| Balancer V2, Bancor V3 | the whole contract, every pool in it | the Vault / the network |
+| Uniswap V4, PancakeSwap Infinity | nothing, but the contract cannot be opened twice | nothing if your strategy calls it directly; the contract if you go through a router |
+| Balancer V3 | nothing, and the Vault can be opened again | nothing, even through Balancer's own Router |
+| Aave, Morpho | nothing | nothing |
+| Maker's flash mint (ERC-3156) | a second loan from it | nothing; it has no pools |
 
-## Add a protocol
+A contract that holds every pool lends from one shared balance behind one lock, so it has no
+single pool to skip. It is also one lender in the registry, and skipping it leaves all the others.
+`test/fork/Locks.t.sol` and `test/fork/Mainnet.t.sol` check every row against the live contracts.
 
-Copy the smallest adapter (`MorphoAdapter.sol`, 44 lines) and fill in four things:
+If the plan for a later token reverts with `NotEnoughLiquidity(token, requested, available)`, an
+earlier token took the lenders it needed. Change the order, ask for less, or register more
+lenders.
 
-| Function | Does |
+A paused lender still reports its balance, so a loan that includes it reverts. Skip it with
+`borrowWith` until the owner removes it with `removeSource`.
+
+### Fees move
+
+The fee is set when the transaction runs, and a `quote()` from a block earlier can be stale. Someone
+can remove the cheap liquidity on purpose before your transaction lands, and the same call then
+costs more. Pass `maxFees` to `borrowWith`, or check `fees` inside your strategy.
+
+### Native loans
+
+A native loan uses each lender once, like any other. A lender that holds two WETHs, or ETH and a
+WETH, lends one of them. Uniswap V4 lends its ETH or its WETH, whichever covers more. The native
+total can therefore come out a little below the sum of everything registered.
+
+Among lenders at the same price, the one that covers more of the loan goes first. When two cover
+it equally, the lender of ETH itself wins, because unwrapping and rewrapping WETH costs gas. On
+Ethereum a native loan up to Uniswap V4's balance comes straight from V4. With one lender
+registered, 1,000 ETH cost 102k gas from V4, 192k as WETH from Balancer and 223k as WETH from
+Morpho.
+
+V4 is then taken for the rest of that loan, and a later token cannot use it. List first the token
+that most needs a particular lender, and read `plan` before you send.
+
+### Trading on the lender you borrowed from
+
+Uniswap V4, Balancer V3 and PancakeSwap Infinity stay open during their loan. Your strategy can
+`take` or `sendTo` more from the same contract and swap on any of its pools by calling it directly,
+as long as it settles its own side. The fork tests do a real round trip during a loan from the same
+contract: 100,000 USDC to ETH and back on Uniswap V4, 1,000 USDT to BNB and back on PancakeSwap
+Infinity, 5 osETH on Balancer V3.
+
+Routers behave differently. A Uniswap V4 router calls `unlock`, which fails with
+`AlreadyUnlocked()`. An Infinity router calls `lock`, which fails with `LockerAlreadySet()`. Both
+work once the contract is in `skip`. Balancer V3 lets its Vault be opened again, so Balancer's own
+Router works during the loan. If your strategy settles anything on the adapter's behalf, the lender
+rejects the whole transaction.
+
+In December 2026 the four Balancer V3 pools checked on Ethereum were paused. The Vault still lends
+what it holds, but nobody can trade on a paused pool.
+
+### Number of lenders
+
+Every lender in a loan costs gas and call depth, and so does every token, because each token's
+sources are all asked what they can lend. A strategy that needs a lot of gas itself should not run
+through 15 small pools. Numbers are under [Gas](#gas).
+
+## Adding a protocol
+
+Copy the smallest adapter, `MorphoAdapter.sol` (42 lines), and fill in four things:
+
+| Function | What it does |
 |---|---|
-| `prepare(lender, token, param)` | reverts with a reason if this lender can't lend this token; returns what to store |
-| `liquidity(lender, token, param)` | how much can be borrowed now, and the price per unit (1e18 = 100%) |
+| `prepare(lender, token, param)` | reverts with a reason if this lender cannot lend this token; returns what to store |
+| `liquidity(lender, token, param)` | how much can be borrowed at that moment, and the price per unit (1e18 = 100%) |
 | `feeOn(lender, token, param, amount)` | the exact fee, rounded the way the lender rounds |
-| `_borrow(...)` + the lender's callback | start the loan; in the callback call `_begin(data)`, get the money to the core, call `_handoff(repayTo, ctx)` |
+| `_borrow(...)` and the lender's callback | start the loan; in the callback call `_begin(data)`, move the money to the core, call `_handoff(repayTo, ctx)` |
 
-Then deploy it with the aggregator's address and `addSource(...)`.
+Deploy it with the aggregator's address and register lenders with `addSource(...)`.
 
-## Safety properties (each has a test)
+## Safety
 
-- Only the lender being borrowed from can trigger an adapter's callback; only that adapter can
-  continue the loan in the core. A strategy cannot fake either one, or re-enter `borrow()`.
-- The strategy must return `amount + fee` of every token it borrowed, each measured so that funds
-  already sitting in the aggregator can never cover for it. One wei short on one token undoes the
-  whole loan.
-- No lender is borrowed from twice in a loan, whatever mix of tokens is asked for, and a token
-  cannot be listed twice.
-- Whatever adapters, lenders and the strategy do, `borrow()` reverts if the aggregator ends with
-  less than it started with — even a lying adapter cannot drain it.
-- A lender that never calls back is caught; a source that cannot even report its liquidity is left
-  out instead of blocking the others.
-- `borrowWith` refuses a fee above the caller's ceiling for that token and never touches a skipped
-  lender, for any token in the loan.
-- Adapters pass everything on within the same call. The one exception is rounding dust: the Aave
-  adapter can be left with 1 wei per loan. The owner can recover anything that ends up in an adapter.
+Each of these has a test.
+
+- Only the lender being borrowed from can trigger an adapter's callback, and only that adapter can
+  continue the loan in the core. A strategy cannot fake either, or re-enter `borrow()`.
+- The strategy must return `amount + fee` of every token. The aggregator compares against the
+  balance it recorded with the borrowed money in hand, so funds it already held cannot cover a
+  shortfall. One wei short on one token reverts the whole loan.
+- No lender is borrowed from twice in a loan, and a token cannot be listed twice.
+- `borrow()` reverts if the aggregator would end with less of any token than it started with. That
+  holds whatever the adapters, lenders and strategy do, a lying adapter included.
+- A lender that never calls back is caught. A source that cannot report its liquidity is left out
+  and does not block the others.
+- `borrowWith` refuses a fee above the caller's limit for that token and never touches a skipped
+  lender.
+- Adapters pass everything on within the same call. Rounding dust is the one exception: the Aave
+  adapter can be left with 1 wei per loan. The owner can recover anything that lands in an adapter.
 - No approval is left standing after a loan, on the aggregator or on any adapter.
-- Amounts of any size, up to the largest number the EVM holds, fail with a named error and never an
-  arithmetic panic. A source that reports absurd numbers is dropped from the plan.
-- Funds sent to the aggregator or an adapter by anyone (tokens, ETH, ETH forced in with
-  `selfdestruct`) change nothing: they stay put, no borrower can use them to repay, and the owner
-  can recover them.
-- The aggregator's fee can never be set above 0.001%. The fees it holds leave only through
-  `rescue`, which is owner-only and closed while a loan runs. A borrower who repays less
-  by what the aggregator holds, by one unit, or who pays the lenders but not the aggregator, is
-  refused; so is one who tries the owner's functions, the callback or a second loan from inside.
-- A failed loan leaves no state behind; the next loan works.
-
-The contracts have not had a professional audit.
+- Amounts of any size, up to the largest number the EVM holds, fail with a named error and never
+  with an arithmetic panic. A source that reports absurd numbers is dropped from the plan.
+- Tokens or ETH sent to the aggregator or an adapter by anyone, ETH forced in with `selfdestruct`
+  included, change nothing. They stay put, no borrower can repay with them, and the owner can
+  recover them.
+- The aggregator's fee cannot be set above 0.001%. Collected fees leave only through `rescue`,
+  which is owner-only and closed while a loan runs. A borrower who repays one unit less, or pays
+  the lenders and skips the aggregator, is refused. So is one who calls the owner's functions, the
+  callback or a second loan from inside a loan.
+- A failed loan leaves no state behind, and the next loan works.
 
 ## Tests
 
-| Suite | Where | What it does |
+| Suite | Files | Covers |
 |---|---|---|
 | Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest |
-| Several tokens | `test/MultiToken.t.sol`, `MultiTokenProtocols.t.sol` | two, three, four, five and twelve tokens in one loan, with and without native ETH; one callback with everything in hand; exact fees and every lender repaid; a lender shared by two tokens is used for one only (real V3 pool, V2 pair, Balancer V2 Vault, Uniswap V4 PoolManager, Morpho), and the proof of why (the pool and the vaults refuse a second loan); order of the list decides who chooses first; per-token fee limits; skip for all tokens; duplicate tokens and bad lists refused; a strategy that is short on one token, keeps everything, or re-enters; random mixes |
-| Native ETH | `test/Native.t.sol` | native ETH straight from the lenders that hold it (the real Uniswap V4 PoolManager, models of PancakeSwap Infinity and Bancor V3), alone and mixed with unwrapped WETH in one loan; only the WETH part is unwrapped; a native lender that charges is ranked by its price and paid its fee in ETH; free ETH goes first when it covers the loan; a lender of ETH and of WETH is used once; with tokens and a WETH in the same loan; skip; no WETH registered at all; dust limit; a strategy one wei short or keeping everything; ETH lying in the aggregator or sent to an adapter; forged callbacks; the ten adapters that hold tokens only refuse native; random amounts |
-| Aggregator fee | `test/AggregatorFee.t.sol`, `test/fork/MainnetFee.t.sol` | the fee is 0 by default, owner-only, and refused above 0.001% for any value; it is exactly `amount x rate` rounded down, on top of the lenders' fees, in the quote, in what the strategy is told and against `maxFees`; kept in the coin borrowed (USDC, USDT, DAI, WETH, native ETH from a lender of ETH and from unwrapped WETH); only the owner takes it out (`rescue`), to the address they choose, and not while a loan is open; with fees held, a borrower short by all of them, half, or one unit is refused in tokens and in native ETH; paying the lenders but not the aggregator is refused; one token never covers another; every owner function, the callback, a second loan and `transferFrom` tried from inside a loan; random mixes of honest loans and cheats at random rates, the fees held always equal to the fees of the loans that went through; the same on Ethereum mainnet with the real tokens and lenders |
-| Attacks | `test/Attacks.t.sol` | what an account with no special rights can try: forged callbacks through the real lenders, repaying one loan with another, strategies that are not strategies, a lender that calls back twice, a token with transfer hooks, overflow and underflow at every boundary, dust and donation griefing, forced ETH |
-| Invariants | `test/Invariants.t.sol` | random sequences of loans of one token and of two to four tokens at once, abuse attempts, donations and forced ETH (8 properties, 3,200 random actions each per run), checking after every action that no lender, adapter or the aggregator lost anything (the lenders of native ETH included) and no forged call ever succeeded |
-| Mainnet | `test/fork/Mainnet.t.sol` | every adapter against the live contracts on Ethereum: 1 wei, an odd amount and the lender's whole balance, for WETH, USDC, USDT and DAI; all lenders of a token emptied in one loan; native ETH; strategies that really trade during the loan (on a skipped V2 pair, directly on Uniswap V4 while borrowing from it, through a V4 router with the PoolManager skipped); the Balancer V2 lock; random amounts |
-| Mainnet, several tokens | `test/fork/MainnetSeveral.t.sol` | USDC + WETH + USDT + DAI + native ETH in one loan through the live lenders, in every order; half of everything all five can give, at once (14 lenders); the Balancer V2 Vault lending one token per loan; three Uniswap V3 pools each holding two of three tokens, each lending one; borrowed together a token gets less than alone; fee limit per token; one wei short on one of five assets; random mixes of one to five assets; gas |
-| Native ETH, live | `test/fork/NativeDirect.t.sol`, `MainnetNative.t.sol` | 1 wei, an odd amount and every coin the lender holds, borrowed as the native coin itself from Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), PancakeSwap Infinity (BNB Chain, Base) and Bancor V3 (Ethereum); both native lenders of BNB Chain in one loan with no wrapped token registered; on Ethereum the whole native book in one loan, part straight and part unwrapped (17 lenders, 507k ETH); typical loans coming straight from Uniswap V4; WETH, native ETH and USDC together; a strategy that sells 100 borrowed ETH and buys it back on Uniswap V4 during the loan from V4; a borrower who takes extra ETH from the open PoolManager, keeps the loan, settles for the adapter or is one wei short; forged callbacks; gas of straight against unwrapped |
-| Locks | `test/fork/Locks.t.sol` | what each kind of lender locks while it lends, on its own chain: Uniswap V3, Algebra and Aerodrome lock only the pool that lends and Euler V2 only the vault; Bancor V3 locks trades, deposits and loans in every token; a strategy really trades on Balancer V3 (directly and through Balancer's Router) and on PancakeSwap Infinity while borrowing from them; an Infinity router needs the Vault skipped; Aave and Morpho lock nothing |
-| Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus what only they allow: taking extra from the unlocked Uniswap V4 PoolManager and Balancer V3 Vault, meddling with their settlement, draining a free lender in the same transaction with its own flash loan, donating to every lender |
-| Newer versions | `test/fork/NewerVersions.t.sol` | the newer versions and remaining variants, live: Slipstream and Shadow pools whose fee moves, Algebra Integral, Equalizer and Velodrome V1, Euler V2, Bancor V3 (including a fee set by Bancor's own admin), GHO; and the current Uniswap V3 / V4, PancakeSwap V2 / V3, Aave V3, Morpho and Balancer deployments on Base, Arbitrum and BNB Chain |
-| Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters against the live contracts on Base, Optimism, BNB Chain, Polygon and Arbitrum: 1 wei, an odd amount and everything the lender has; the planned fee compared with what the pool itself asks; a real fee change on Aerodrome; taking extra from the open PancakeSwap vault |
+| Several tokens | `test/MultiToken.t.sol`, `MultiTokenProtocols.t.sol` | loans of two to twelve tokens, with and without native ETH; a lender shared by two tokens serves one; list order; per-token fee limits; `skip`; bad lists; strategies that underpay or re-enter |
+| Native ETH | `test/Native.t.sol` | ETH straight from the lenders that hold it, alone and mixed with unwrapped WETH; ranking by price; `skip`; underpaying strategies; forged callbacks; the ten token-only adapters refusing native |
+| Aggregator fee | `test/AggregatorFee.t.sol`, `test/fork/MainnetFee.t.sol` | the 0.001% ceiling; exact rounding; the fee in quotes and against `maxFees`; withdrawal by the owner only; borrowers who try to repay with fees held, locally and on mainnet |
+| Attacks | `test/Attacks.t.sol` | what an account with no rights can try: forged callbacks through real lenders, repaying one loan with another, a lender that calls back twice, tokens with transfer hooks, overflow at every boundary, dust and donations, forced ETH |
+| Invariants | `test/Invariants.t.sol` | 8 properties, 3,200 random actions each per run: after every loan, abuse attempt or donation, no lender, adapter or the aggregator has lost anything and no forged call has succeeded |
+| Mainnet | `test/fork/Mainnet.t.sol` | every adapter on Ethereum with 1 wei, an odd amount and the lender's whole balance, in WETH, USDC, USDT and DAI; every lender of a token emptied in one loan; strategies that trade during the loan |
+| Mainnet, several tokens | `test/fork/MainnetSeveral.t.sol` | USDC, WETH, USDT, DAI and native ETH in one loan in every order; half of everything all five can give at once (14 lenders); gas |
+| Native ETH, live | `test/fork/NativeDirect.t.sol`, `MainnetNative.t.sol` | the native coin from Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), PancakeSwap Infinity (BNB Chain, Base) and Bancor V3; all the native ETH on Ethereum in one loan (17 lenders, 507k ETH) |
+| Locks | `test/fork/Locks.t.sol` | what each kind of lender locks while it lends, on its own chain |
+| Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus taking extra from the open Uniswap V4 PoolManager and Balancer V3 Vault, and draining a free lender with its own flash loan |
+| Newer versions | `test/fork/NewerVersions.t.sol` | Slipstream and Shadow pools with moving fees, Algebra Integral, Equalizer, Velodrome V1, Euler V2, Bancor V3, GHO, and current deployments on Base, Arbitrum and BNB Chain |
+| Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters on Base, Optimism, BNB Chain, Polygon and Arbitrum; a real fee change on Aerodrome |
 
-What the mainnet tests found, and what was changed:
+The tests do not cover your own chain and its pools, where a fork may differ from mainnet, or
+tokens that take a fee on transfer or rebase.
 
-- **Aave V3 lends less than its aToken holds.** Current Aave counts its own "virtual" balance and
-  reverts with an arithmetic panic above it. The adapter now reports the smallest of the three
-  numbers Aave could mean, so a loan of everything `available()` reports goes through.
-- **Algebra pools do not have one flash fee.** QuickSwap V3 and Thena Fusion charge whatever the
-  pool's swap fee is at that moment, and it moves with the market; Camelot V3 charges a flat 0.01%.
-  A fixed fee, as the Uniswap V3 adapter uses, would have failed or overpaid as soon as the fee
-  moved, so `AlgebraAdapter` reads it from the pool for every loan.
-- **Concentrated-liquidity forks of Uniswap V3 change their fee constantly.** Aerodrome's WETH/USDC
-  pool charged 0.0216% and 0.0363% within the same hour. `UniswapV3Adapter` used to store the fee
-  when a pool was added; it now reads `fee()` for every loan, which gives the same fee as before on
-  Uniswap itself and is the only thing that works on Slipstream and Shadow.
-- **Algebra Integral charges a flat 0.01%** on flash loans whatever its swap fee is. The adapter
-  recognises Integral pools and plans exactly that.
-- **Bancor V3 calls back the recipient of the loan, not the caller.** The adapter names itself as
-  the recipient and passes the money on.
-- **Solidly forks do not agree on how a fee is reported**, or even on charging one: Equalizer uses
-  a fraction of 1e18, and Ramses's pairs accepted a flash swap repaid without any fee.
-- **Solidly-style DEXes can change a pool's fee at any time.** `SolidlyAdapter` reads it from the
-  factory for every loan; the test changes Aerodrome's fee the way its fee manager would and
-  borrows again.
-- **Open lenders differ on being opened twice.** Uniswap V4 and PancakeSwap Infinity refuse a
-  second `unlock` / `lock`, so a router fails during their loan; Balancer V3 allows it, so its
-  Router works. A strategy that calls the contract itself can trade on all three.
-- **Bancor V3 still trades.** With the network skipped, the test's strategy sold LINK for BNT on
-  it during a loan from Aave.
-- **A bigger free WETH lender used to win every ordinary native loan.** With "bigger first" as the
-  only tie-break, 500 ETH went to a WETH lender and was unwrapped, although Uniswap V4 held the same
-  ETH ready to use at half the gas. The tie-break now looks at how much of the loan each lender
-  covers, and prefers real ETH between equals.
-- **Borrowing native ETH from the lenders that hold it adds 9% to the native book on Ethereum**
-  (465k ETH through WETH alone, 507k with Uniswap V4's and Bancor's own ETH).
-- **The cheapest real lenders are free.** Balancer, Morpho, Uniswap V4 and Maker's flash mint charge
-  nothing, so loans of ordinary size cost only gas (1M USDC, 1M USDT, 1M DAI, 500 WETH: fee 0).
-- **A free lender can be emptied by anyone for the length of one transaction**, with its own flash
-  loan, so a loan started inside that transaction pays the next-cheapest lender instead. The test
-  shows `maxFee` refusing that loan, and an unguarded strategy paying for it: check `initiator` in
-  your strategy, as in the example above.
+### What the live tests changed
 
-What the tests do not cover: your own chain and its pools (the forks there may differ from mainnet),
-tokens that take a fee on transfer or rebase, and whatever a professional audit would find.
+Running against real contracts turned up behaviour the local models missed:
+
+- Aave V3 lends less than its aToken holds. Current Aave tracks its own "virtual" balance and
+  reverts with an arithmetic panic above it. The adapter reports the smallest of the three numbers
+  Aave could mean.
+- Algebra pools have no single flash fee. QuickSwap V3 and Thena Fusion charge the pool's swap fee
+  of that moment, which moves with the market. Camelot V3 charges a flat 0.01%, and so does every
+  Algebra Integral pool. `AlgebraAdapter` tells them apart and reads the fee on every loan.
+- Uniswap V3 forks with dynamic fees change them constantly. Aerodrome's WETH/USDC pool charged
+  0.0216% and 0.0363% within one hour. `UniswapV3Adapter` used to store the fee when a pool was
+  added and now reads `fee()` on every loan.
+- Solidly forks report fees in different units and can change them at any time. Equalizer uses a
+  fraction of 1e18. `SolidlyAdapter` reads the factory on every loan, and one test changes
+  Aerodrome's fee the way its fee manager would and borrows again.
+- Bancor V3 sends its callback to the loan's recipient. The adapter names itself as recipient and
+  passes the money on.
+- Uniswap V4 and PancakeSwap Infinity refuse a second `unlock` / `lock`, so a router fails during
+  their loan. Balancer V3 allows it.
+- With "bigger first" as the only tie-break, a 500 ETH native loan went to a WETH lender and was
+  unwrapped while Uniswap V4 held the same ETH at half the gas. The tie-break now compares how much
+  of the loan each lender covers and prefers ETH itself between equals.
+- Lending ETH straight from Uniswap V4 and Bancor adds 9% to the native ETH available on Ethereum:
+  465k through WETH alone, 507k with them.
+- Balancer, Morpho, Uniswap V4 and Maker's flash mint charge nothing, so 1M USDC, 1M USDT, 1M DAI
+  or 500 WETH cost only gas.
+- Anyone can empty a free lender for the length of one transaction with its own flash loan. A loan
+  started inside that transaction then pays the next-cheapest lender. The test shows `maxFees`
+  refusing that loan and an unguarded strategy paying for it, which is why the example checks
+  `initiator`.
 
 ## Gas
 
-The loan in progress is never written to storage: it travels through the lenders' callback data and
-only its hash is kept. Each lender's callback reads it where it lies, without copying it out and
-writing it again.
+The loan in progress never touches storage. It travels through the lenders' callback data and the
+core keeps only its hash. The aggregator emits one event per token borrowed (`Borrowed`) and none
+per lender, which saves 2.8k gas for every lender in the loan.
 
-Measured on local pools (9 V2 pairs on one WETH, 3 V2 pairs + 4 V3 pools on the other), gas used by
-`borrow()` with a strategy that only repays:
+Gas used by `borrow()` on local pools (9 V2 pairs on one WETH, 3 V2 pairs and 4 V3 pools on the
+other), with a strategy that only repays:
 
 | Loan | Gas |
 |---|---|
@@ -519,32 +540,22 @@ Measured on local pools (9 V2 pairs on one WETH, 3 V2 pairs + 4 V3 pools on the 
 | 2 tokens, 4 lenders each | 1,047k |
 | 1 token + native, 1 lender each | 553k |
 
-The aggregator emits one event per token borrowed (`Borrowed`) and none per lender; a per-lender
-event would cost 2.8k for every lender in the loan.
-
-Taking lists costs a loan of one token about 13k more than the version that took a single token
-did (219k then for the V2 case), and a loan through many lenders less (2,544k then for the 16).
-
-Against the original single contract this project started from, the earlier comparison stands: on
-the same pools, with a test strategy that also stored what it received, the original used 576k for
-one lender and 1,005k for four, and the first version of this one 306k and 583k.
-
 On Ethereum mainnet, with every lender in `test/fork/MainnetBase.sol` registered (12 for USDC, 16
-for WETH, 9 for USDT, 7 for DAI, 2 for native ETH) and a strategy that only repays:
+for WETH, 9 for USDT, 7 for DAI, 2 for native ETH) and the same strategy:
 
 | Loan | Lenders used | Gas |
 |---|---|---|
 | 1M USDC | 1 | 0.35M |
-| every USDC there is (728M) | 12 | 1.3M |
-| every WETH there is (464k) | 16 | 1.8M |
-| every native ETH there is (507k: 43k straight, 464k unwrapped) | 17 | 2.2M |
+| all the USDC there is (728M) | 12 | 1.3M |
+| all the WETH there is (464k) | 16 | 1.8M |
+| all the native ETH there is (507k: 43k straight, 464k unwrapped) | 17 | 2.2M |
 | 1M USDC + 500 WETH + 1M USDT + 1M DAI + 500 ETH | 5 | 1.8M |
 | half of what all five can give, at once | 14 | 2.4M |
 
-Most of a small loan's gas is the planning: every registered source of every token asked for is
-asked what it can lend. Registering fewer, deeper lenders makes every loan cheaper.
+Planning takes most of a small loan's gas, because every registered source of every token is asked
+what it can lend. Registering fewer, deeper lenders makes every loan cheaper.
 
-1,000 native ETH from one registered lender, to compare the two ways of borrowing it:
+1,000 native ETH with one lender registered:
 
 | From | How | Gas |
 |---|---|---|
@@ -553,5 +564,5 @@ asked what it can lend. Registering fewer, deeper lenders makes every loan cheap
 | Balancer V2 | as WETH, unwrapped and wrapped again | 192k |
 | Morpho | as WETH, unwrapped and wrapped again | 223k |
 
-The aggregator's own fee costs almost no gas: the same 1M USDC loan on mainnet used 323,219 gas
-with the fee off and 323,543 with it on (the borrower holding a little USDC in both cases).
+The aggregator's fee adds 324 gas. The same 1M USDC loan on mainnet used 323,219 gas with the fee
+off and 323,543 with it on.
