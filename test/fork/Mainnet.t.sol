@@ -7,6 +7,7 @@ import {FlashAggregator} from "../../src/FlashAggregator.sol";
 import {BaseAdapter} from "../../src/adapters/BaseAdapter.sol";
 import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {MainnetBase, IERC20Min} from "./MainnetBase.sol";
+import {ProbeStrategy} from "./ForkHarness.sol";
 
 interface IPair {
     function getReserves() external view returns (uint112, uint112, uint32);
@@ -200,19 +201,6 @@ interface IBalancerV2Swap {
         external
         payable
         returns (uint256);
-}
-
-/// A strategy that makes one call during its loan and keeps the answer.
-contract ProbeStrategy is IFlashStrategy {
-    bool public ok;
-    bytes public result;
-
-    function execute(address, address token, uint256 amount, uint256 fee, bytes calldata data) external payable {
-        (address target, bytes memory call) = abi.decode(data, (address, bytes));
-        (ok, result) = target.call(call);
-        (bool sent,) = token.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, amount + fee));
-        require(sent, "repay failed");
-    }
 }
 
 /// The aggregator against Ethereum mainnet as it is right now: the real pools,

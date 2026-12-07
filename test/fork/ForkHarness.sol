@@ -18,6 +18,7 @@ import {ERC3156Adapter} from "../../src/adapters/ERC3156Adapter.sol";
 import {MorphoAdapter} from "../../src/adapters/MorphoAdapter.sol";
 import {EulerV2Adapter} from "../../src/adapters/EulerV2Adapter.sol";
 import {BancorV3Adapter} from "../../src/adapters/BancorV3Adapter.sol";
+import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
 import {ScriptedStrategy} from "../mocks/Attackers.sol";
 
@@ -70,6 +71,22 @@ contract DirectBorrower {
         (bool ok,) = _token.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, pay));
         require(ok, "direct borrower: transfer failed");
     }
+}
+
+/// A strategy that makes one call during its loan and keeps the answer.
+contract ProbeStrategy is IFlashStrategy {
+    bool public ok;
+    bytes public result;
+
+    function execute(address, address token, uint256 amount, uint256 fee, bytes calldata data) external payable {
+        (address target, bytes memory call) = abi.decode(data, (address, bytes));
+        (ok, result) = target.call(call);
+        (bool sent,) = token.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, amount + fee));
+        require(sent, "repay failed");
+    }
+
+    /// Lets a lender it borrows from directly call it back.
+    fallback() external {}
 }
 
 /// What every live-chain test outside test/fork/Mainnet*.sol shares: a fresh
