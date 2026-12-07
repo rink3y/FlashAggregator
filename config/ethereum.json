@@ -1,8 +1,9 @@
 {
   "chainId": 1,
-  "rpc": "ETH_RPC_URL",
+  "rpc": "https://ethereum-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
+  "blockscout": "https://eth.blockscout.com/api/",
   "aggregatorFee": 0,
   "wrappedNative": {
     "WETH": { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2" }

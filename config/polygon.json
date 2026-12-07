@@ -1,8 +1,9 @@
 {
   "chainId": 137,
-  "rpc": "POLYGON_RPC_URL",
+  "rpc": "https://polygon-bor-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
+  "blockscout": "https://polygon.blockscout.com/api/",
   "aggregatorFee": 0,
   "wrappedNative": {
     "WPOL": { "address": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270" }

@@ -1,8 +1,9 @@
 {
   "chainId": 42161,
-  "rpc": "ARBITRUM_RPC_URL",
+  "rpc": "https://arbitrum-one-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
+  "blockscout": "https://arbitrum.blockscout.com/api/",
   "aggregatorFee": 0,
   "wrappedNative": {
     "WETH": { "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1" }

@@ -1,8 +1,9 @@
 {
   "chainId": 10,
-  "rpc": "OPTIMISM_RPC_URL",
+  "rpc": "https://optimism-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
+  "blockscout": "https://explorer.optimism.io/api/",
   "aggregatorFee": 0,
   "wrappedNative": {
     "WETH": { "address": "0x4200000000000000000000000000000000000006" }

@@ -210,8 +210,8 @@ Every chain has a file in `config/`. Seven ship with the repo: `ethereum.json`, 
 `bsc.json`, `arbitrum.json`, `optimism.json`, `polygon.json` and `sonic.json`. The file name is the
 chain's name in every command below.
 
-The private key, the RPC URLs and the explorer key live in `.env`, which git ignores. Copy the
-example and fill it in:
+The private key and the explorer key live in `.env`, which git ignores. Copy the example and fill
+it in:
 
 ```bash
 cp .env.example .env
@@ -219,19 +219,20 @@ cp .env.example .env
 
 ```
 PK_KEY=0x<YOUR_PRIVATE_KEY>
-BASE_RPC_URL=https://<YOUR_RPC>
 ETHERSCAN_API_KEY=<YOUR_EXPLORER_KEY>
 ```
 
-A config file names those variables and never holds their values. It lists the chain's tokens and,
+A config file names those two variables and never holds their values. It also has the chain's RPC
+URL, its tokens and,
 under each adapter, the lenders that adapter serves:
 
 ```json
 {
   "chainId": 8453,
-  "rpc": "BASE_RPC_URL",
+  "rpc": "https://base-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
+  "blockscout": "https://base.blockscout.com/api/",
   "aggregatorFee": 0,
   "wrappedNative": {
     "WETH": { "address": "0x4200000000000000000000000000000000000006" }
@@ -267,9 +268,10 @@ under each adapter, the lenders that adapter serves:
 | Field | Meaning |
 |---|---|
 | `chainId` | the chain this file is for. A run against an RPC of another chain stops |
-| `rpc` | the name of the `.env` variable that holds the chain's RPC URL |
+| `rpc` | the chain's RPC URL. The shipped files use a public one. For a URL that must stay out of git, write the name of a `.env` variable here and put the URL in `.env` |
 | `key` | the name of the `.env` variable that holds the owner's private key |
-| `explorerKey` | the name of the `.env` variable that holds the block explorer's API key, for verification |
+| `explorerKey` | the name of the `.env` variable that holds the Etherscan API key, for verification |
+| `blockscout` | optional. The API URL of the chain's Blockscout explorer, to verify there as well |
 | `aggregatorFee` | the aggregator's own fee, scaled by 1e18: `10000000000000` is 0.001%, the maximum, and `0` is off |
 | `wrappedNative`, `tokens` | every token to register, by a symbol of your choosing |
 | `address` | the token's address |
@@ -375,10 +377,22 @@ A token left out of the file by mistake loses all its sources.
 
 ### Verification
 
+Foundry does the verifying. It sends each contract's source to the explorer, which compiles it and
+compares the result with the bytecode on-chain.
+
 `deploy` passes `--verify` to forge whenever the variable named in `explorerKey` is set, so the
-contracts it deploys are submitted to the block explorer in the same run. Without that variable it
-deploys and prints `Not verifying`. Explorers sometimes refuse a contract that is seconds old.
-`npm run verify <chain>` submits everything in `deployed/<chain>.json` again and is safe to repeat.
+contracts it deploys go to Etherscan in the same run. Etherscan runs the main explorer of all seven
+chains (Etherscan, BaseScan, BscScan, Arbiscan, OP Etherscan, PolygonScan, SonicScan), and one key
+from etherscan.io works on every one of them. Without the key, `deploy` still deploys and prints
+`Not verifying on Etherscan`.
+
+A chain whose file has a `blockscout` URL is verified on Blockscout too, straight after the deploy.
+Five of the shipped files have one. BNB Chain and Sonic have no Blockscout. Blockscout asks for no
+key. If it answers with a rate limit, put a key from dev.blockscout.com in `.env` as
+`BLOCKSCOUT_API_KEY`.
+
+Explorers sometimes refuse a contract that is seconds old. `npm run verify <chain>` submits
+everything in `deployed/<chain>.json` to both explorers again and is safe to repeat.
 
 ### Other ways to sign
 
@@ -394,7 +408,7 @@ A dry run needs no key if you name the sender:
 npm run deploy:dry base -- --sender <YOUR_ADDRESS>
 ```
 
-`--rpc-url <RPC>` after `--` overrides the URL from `.env` for one run.
+`--rpc-url <RPC>` after `--` overrides the config's RPC for one run.
 
 ### Notes
 
@@ -406,12 +420,13 @@ npm run deploy:dry base -- --sender <YOUR_ADDRESS>
 - The sender must be the aggregator's owner. `OWNER=0x... npm run deploy <chain>` hands ownership
   to that address at the end of a run, and it must then call `acceptOwnership()`. From then on the
   new owner runs the commands.
-- For a chain that has no file, add `config/<name>.json` with its `chainId` and the name of its
-  RPC variable, then run `npm run deploy <name>`.
+- For a chain that has no file, add `config/<name>.json` with its `chainId` and RPC URL, then run
+  `npm run deploy <name>`.
 
 The seven files hold the lenders the fork tests run against. Edit them to the tokens and pools you
 want before you deploy. `config/original.json` holds the two WETHs and 16 pools of the contract
-this project started from. It has no `chainId` and reads its RPC from `RPC_URL`.
+this project started from. It has no `chainId`, and its `rpc` names the variable `RPC_URL`, so put
+that chain's URL in `.env`.
 
 The contracts compile for `paris`, so they deploy on any chain. The commands run the script itself
 on a Cancun EVM, because registering a Uniswap V4 or PancakeSwap Infinity lender calls contracts

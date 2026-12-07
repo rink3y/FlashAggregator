@@ -1,6 +1,6 @@
 {
   "chainId": 56,
-  "rpc": "BSC_RPC_URL",
+  "rpc": "https://bsc-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
   "aggregatorFee": 0,

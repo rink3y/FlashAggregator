@@ -1,6 +1,6 @@
 {
   "chainId": 146,
-  "rpc": "SONIC_RPC_URL",
+  "rpc": "https://sonic-rpc.publicnode.com",
   "key": "PK_KEY",
   "explorerKey": "ETHERSCAN_API_KEY",
   "aggregatorFee": 0,
