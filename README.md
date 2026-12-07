@@ -237,7 +237,7 @@ under each adapter, the lenders that adapter serves:
     "WETH": { "address": "0x4200000000000000000000000000000000000006" }
   },
   "tokens": {
-    "USDC": { "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "minLiquidity": "1000000" }
+    "USDC": { "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }
   },
   "adapters": {
     "UniswapV2": {
@@ -273,7 +273,6 @@ under each adapter, the lenders that adapter serves:
 | `aggregatorFee` | the aggregator's own fee, scaled by 1e18: `10000000000000` is 0.001%, the maximum, and `0` is off |
 | `wrappedNative`, `tokens` | every token to register, by a symbol of your choosing |
 | `address` | the token's address |
-| `minLiquidity` | optional. The smallest amount a lender of this token must hold to be used, in the token's smallest units, in quotes |
 | a key under `adapters` | a label for one deployed adapter, also yours to choose |
 | `contract` | which contract in `src/adapters/` to deploy for it |
 | `args` | constructor arguments after the aggregator's address: the pool factory for `SolidlyAdapter`; network, vault and settings for `BancorV3Adapter`; none for the rest |
@@ -289,11 +288,21 @@ from that pool revert. Set it too high and the loan overpays the pool. Uniswap V
 Algebra pools need no `param`, because their adapters read the fee from the chain on every loan.
 Camelot V3 is the exception and takes `"param": 100`.
 
-`minLiquidity` is written in the token's smallest units, the same number the contract stores, so
-the script never has to trust a token's decimals. `"1000000"` is 1 USDC on Base, where USDC has 6
-decimals. On BNB Chain, where USDT has 18, 1,000 USDT is `"1000000000000000000000"`. The quotes
-keep a number that long exact. When the script sets one it prints the amount both ways, so a
-missing zero shows before you send:
+### A minimum per token (optional)
+
+A token can carry a `minLiquidity`. Lenders that hold less of the token than this are ignored when
+a loan is planned, which keeps nearly empty pools from adding gas to a loan. Loans work without
+it, and none of the files in `config/` sets one. To use it, add it next to the token's address:
+
+```json
+"USDC": { "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "minLiquidity": "1000000" }
+```
+
+The number is in the token's smallest units, the same number the contract stores, and it goes in
+quotes so a long one stays exact. `"1000000"` is 1 USDC on Base, where USDC has 6 decimals. On BNB
+Chain, where USDT has 18, 1,000 USDT is `"1000000000000000000000"`. Check the token's decimals on
+its own chain before you write the number. When the script sets a minimum it prints the amount both
+ways, so a missing zero shows before you send:
 
 ```
 set minLiquidity of USDT to 1000000000000000000000 raw = 1000 USDT (18 decimals)
@@ -322,8 +331,8 @@ npm run deploy base
 ### What deploy does
 
 It deploys the aggregator if the chain has none and each adapter that is missing. It adds the
-tokens and sources that are not registered yet. It sets `aggregatorFee` and every `minLiquidity`
-that differs from the chain. Then it writes the addresses to `deployed/<chain>.json`:
+tokens and sources that are not registered yet. It sets `aggregatorFee`, and any `minLiquidity`
+the file has, where they differ from the chain. Then it writes the addresses to `deployed/<chain>.json`:
 
 ```json
 {
