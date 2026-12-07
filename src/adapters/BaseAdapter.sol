@@ -43,12 +43,10 @@ abstract contract BaseAdapter is IFlashAdapter {
         _borrow(lender, token, param, amount, abi.encode(token, amount, fee, ctx));
     }
 
-    /// Start the flash loan on `lender`, passing `data` through to its callback.
     function _borrow(address lender, address token, uint96 param, uint256 amount, bytes memory data)
         internal
         virtual;
 
-    /// First line of every lender callback.
     function _begin(bytes memory data)
         internal
         returns (address token, uint256 amount, uint256 fee, bytes memory ctx)
@@ -63,7 +61,6 @@ abstract contract BaseAdapter is IFlashAdapter {
         IFlashCore(core).onLoan(repayTo, ctx);
     }
 
-    /// token = address(0) sends native ETH.
     function _send(address token, address to, uint256 amount) internal {
         if (token == address(0)) {
             (bool ok,) = payable(to).call{value: amount}("");
@@ -77,7 +74,6 @@ abstract contract BaseAdapter is IFlashAdapter {
         return token == address(0) ? who.balance : token.balanceOf(who);
     }
 
-    /// For the adapters whose lender holds tokens only.
     function _requireToken(address lender, address token) internal pure {
         if (token == address(0)) revert BadSource(lender, "this lender does not lend native ETH");
     }
@@ -86,7 +82,6 @@ abstract contract BaseAdapter is IFlashAdapter {
         if (lender.code.length == 0) revert BadSource(lender, "no contract at address");
     }
 
-    /// Recover anything that ended up here. Only the aggregator's owner.
     function rescue(address token, address to, uint256 amount) external {
         if (msg.sender != IFlashCore(core).owner()) revert NotCoreOwner();
         _send(token, to, amount);

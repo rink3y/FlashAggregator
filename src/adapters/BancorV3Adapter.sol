@@ -54,7 +54,6 @@ contract BancorV3Adapter is BaseAdapter {
         rate = uint256(IBancorSettings(settings).flashLoanFeePPM(_id(token))) * 1e12;
     }
 
-    /// Rounded down, as Bancor does.
     function feeOn(address, address token, uint96, uint256 amount) external view returns (uint256) {
         return (amount * IBancorSettings(settings).flashLoanFeePPM(_id(token))) / PPM;
     }

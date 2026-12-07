@@ -55,7 +55,6 @@ contract UniswapV3Adapter is BaseAdapter {
         rate = _fee(pool, param) * 1e12;
     }
 
-    /// Rounded up, as the pool does.
     function feeOn(address pool, address, uint96 param, uint256 amount) external view returns (uint256) {
         return (amount * _fee(pool, param) + PPM - 1) / PPM;
     }
