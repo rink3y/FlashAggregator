@@ -1,0 +1,57 @@
+{
+  "chainId": 56,
+  "wrappedNative": {
+    "WBNB": "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
+  },
+  "tokens": {
+    "USDT": "0x55d398326f99059fF775485246999027B3197955",
+    "USDC": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"
+  },
+  "adapters": {
+    "UniswapV2": {
+      "contract": "UniswapV2Adapter",
+      "sources": [
+        { "name": "PancakeSwap V2 WBNB/USDT (0.25%)", "lender": "0x16b9a82891338f9bA80E2D6970FddA79D1eb0daE", "tokens": ["USDT", "WBNB"], "param": 2500 }
+      ]
+    },
+    "UniswapV3": {
+      "contract": "UniswapV3Adapter",
+      "sources": [
+        { "name": "PancakeSwap V3 WBNB/USDT 0.01%", "lender": "0x172fcD41E0913e95784454622d1c3724f546f849", "tokens": ["USDT", "WBNB"] }
+      ]
+    },
+    "UniswapV4": {
+      "contract": "UniswapV4Adapter",
+      "sources": [
+        { "name": "Uniswap V4 PoolManager", "lender": "0x28e2Ea090877bF75740558f6BFB36A5ffeE9e9dF", "tokens": ["USDT", "WBNB", "NATIVE"] }
+      ]
+    },
+    "PancakeInfinity": {
+      "contract": "PancakeInfinityAdapter",
+      "sources": [
+        { "name": "PancakeSwap Infinity Vault", "lender": "0x238a358808379702088667322f80aC48bAd5e6c4", "tokens": ["USDT", "USDC", "WBNB", "NATIVE"] }
+      ]
+    },
+    "Thena": {
+      "contract": "SolidlyAdapter",
+      "args": ["0xAFD89d21BdB66d00817d4153E055830B1c2B3970"],
+      "sources": [
+        { "name": "Thena WBNB/USDT volatile", "lender": "0x6BE6A437A1172e6C220246eCB3A92a45AF9f0Cbc", "tokens": ["USDT", "WBNB"] },
+        { "name": "Thena USDT/USDC stable", "lender": "0x618f9Eb0E1a698409621f4F487B563529f003643", "tokens": ["USDT", "USDC"] }
+      ]
+    },
+    "Algebra": {
+      "contract": "AlgebraAdapter",
+      "sources": [
+        { "name": "Thena Fusion WBNB/USDT", "lender": "0xD405b976Ac01023c9064024880999fC450A8668b", "tokens": ["USDT", "WBNB"] },
+        { "name": "Thena Fusion USDT/USDC", "lender": "0x1b9a1120a17617D8eC4dC80B921A9A1C50Caef7d", "tokens": ["USDT", "USDC"] }
+      ]
+    },
+    "AaveV3": {
+      "contract": "AaveV3Adapter",
+      "sources": [
+        { "name": "Aave V3 Pool", "lender": "0x6807dc923806fE8Fd134338EABCA509979a7e0cB", "tokens": ["USDT", "WBNB"] }
+      ]
+    }
+  }
+}

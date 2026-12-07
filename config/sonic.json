@@ -1,0 +1,23 @@
+{
+  "chainId": 146,
+  "wrappedNative": {
+    "wS": "0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38"
+  },
+  "tokens": {
+    "USDC": "0x29219dd400f2Bf60E5a23d13Be72B486D4038894"
+  },
+  "adapters": {
+    "UniswapV3": {
+      "contract": "UniswapV3Adapter",
+      "sources": [
+        { "name": "Shadow wS/USDC", "lender": "0x324963c267C354c7660Ce8CA3F5f167E05649970", "tokens": ["USDC", "wS"] }
+      ]
+    },
+    "Algebra": {
+      "contract": "AlgebraAdapter",
+      "sources": [
+        { "name": "SwapX wS/USDC", "lender": "0x5C4B7d607aAF7B5CDE9F09b5F03Cf3b5c923AEEa", "tokens": ["USDC", "wS"] }
+      ]
+    }
+  }
+}

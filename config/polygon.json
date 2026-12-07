@@ -1,0 +1,19 @@
+{
+  "chainId": 137,
+  "wrappedNative": {
+    "WPOL": "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270"
+  },
+  "tokens": {
+    "USDCe": "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174",
+    "WETH": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619"
+  },
+  "adapters": {
+    "Algebra": {
+      "contract": "AlgebraAdapter",
+      "sources": [
+        { "name": "QuickSwap V3 WPOL/USDC.e", "lender": "0xAE81FAc689A1b4b1e06e7ef4a2ab4CD8aC0A087D", "tokens": ["USDCe", "WPOL"] },
+        { "name": "QuickSwap V3 WETH/USDC.e", "lender": "0x55CAaBB0d2b704FD0eF8192A7E35D8837e678207", "tokens": ["USDCe", "WETH"] }
+      ]
+    }
+  }
+}

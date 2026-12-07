@@ -1,0 +1,68 @@
+{
+  "chainId": 8453,
+  "wrappedNative": {
+    "WETH": "0x4200000000000000000000000000000000000006"
+  },
+  "tokens": {
+    "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+  },
+  "adapters": {
+    "UniswapV3": {
+      "contract": "UniswapV3Adapter",
+      "sources": [
+        { "name": "Uniswap V3 WETH/USDC 0.05%", "lender": "0xd0b53D9277642d899DF5C87A3966A349A798F224", "tokens": ["USDC", "WETH"] },
+        { "name": "Aerodrome Slipstream WETH/USDC", "lender": "0xb2cc224c1c9feE385f8ad6a55b4d94E92359DC59", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "UniswapV4": {
+      "contract": "UniswapV4Adapter",
+      "sources": [
+        { "name": "Uniswap V4 PoolManager", "lender": "0x498581fF718922c3f8e6A244956aF099B2652b2b", "tokens": ["USDC", "WETH", "NATIVE"] }
+      ]
+    },
+    "PancakeInfinity": {
+      "contract": "PancakeInfinityAdapter",
+      "sources": [
+        { "name": "PancakeSwap Infinity Vault", "lender": "0x238a358808379702088667322f80aC48bAd5e6c4", "tokens": ["USDC", "WETH", "NATIVE"] }
+      ]
+    },
+    "Aerodrome": {
+      "contract": "SolidlyAdapter",
+      "args": ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da"],
+      "sources": [
+        { "name": "Aerodrome WETH/USDC volatile", "lender": "0xcDAC0d6c6C59727a65F871236188350531885C43", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "Equalizer": {
+      "contract": "SolidlyAdapter",
+      "args": ["0xEd8db60aCc29e14bC867a497D94ca6e3CeB5eC04"],
+      "sources": [
+        { "name": "Equalizer WETH/USDC volatile", "lender": "0x83240b049Fa89b65be714aeD68e5B074df6aAc84", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "BalancerV2": {
+      "contract": "BalancerV2Adapter",
+      "sources": [
+        { "name": "Balancer V2 Vault", "lender": "0xBA12222222228d8Ba445958a75a0704d566BF2C8", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "BalancerV3": {
+      "contract": "BalancerV3Adapter",
+      "sources": [
+        { "name": "Balancer V3 Vault", "lender": "0xbA1333333333a1BA1108E8412f11850A5C319bA9", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "AaveV3": {
+      "contract": "AaveV3Adapter",
+      "sources": [
+        { "name": "Aave V3 Pool", "lender": "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "Morpho": {
+      "contract": "MorphoAdapter",
+      "sources": [
+        { "name": "Morpho Blue", "lender": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb", "tokens": ["USDC", "WETH"] }
+      ]
+    }
+  }
+}

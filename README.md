@@ -98,8 +98,9 @@ src/
     ERC3156Adapter.sol       any ERC-3156 lender (Maker's DAI flash mint, ...)
     MorphoAdapter.sol        Morpho Blue
   libraries/SafeToken.sol    transfers that also work with USDT
-script/Deploy.s.sol          deploys and registers everything in config/sources.json
-config/sources.json          your chain's tokens and pools, the only file with addresses in it
+script/Deploy.s.sol          deploys and registers whatever a chain's config file lists and the chain lacks
+config/<chain>.json          one file per chain: its tokens, adapters and lenders
+deployments/<chain>.json     written by the script: the addresses it deployed
 ```
 
 A loan runs in four steps:
@@ -200,22 +201,96 @@ suite again.
 
 ## Deploy
 
-Put your chain's tokens and pools in `config/sources.json`. It ships with the two WETHs and 16
-pools of the contract this project started from.
+Every chain has a file in `config/`. Seven ship with the repo: `ethereum.json`, `base.json`,
+`bsc.json`, `arbitrum.json`, `optimism.json`, `polygon.json` and `sonic.json`. A file lists the
+chain's tokens and, under each adapter, the lenders that adapter serves:
 
-```bash
-npm run forge -- script script/Deploy.s.sol --rpc-url <RPC> --private-key <KEY> --broadcast
+```json
+{
+  "chainId": 8453,
+  "wrappedNative": { "WETH": "0x4200000000000000000000000000000000000006" },
+  "tokens": { "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+  "adapters": {
+    "UniswapV4": {
+      "contract": "UniswapV4Adapter",
+      "sources": [
+        { "name": "Uniswap V4 PoolManager", "lender": "0x498581fF718922c3f8e6A244956aF099B2652b2b", "tokens": ["USDC", "WETH", "NATIVE"] }
+      ]
+    },
+    "Aerodrome": {
+      "contract": "SolidlyAdapter",
+      "args": ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da"],
+      "sources": [
+        { "name": "Aerodrome WETH/USDC volatile", "lender": "0xcDAC0d6c6C59727a65F871236188350531885C43", "tokens": ["USDC", "WETH"] }
+      ]
+    }
+  }
+}
 ```
 
-Registration checks every pool on-chain: it has code, it is the right type, and it holds the
-token. A wrong one reverts the deploy with `BadSource(address, reason)`.
+| Field | Meaning |
+|---|---|
+| `chainId` | the chain this file is for |
+| `wrappedNative`, `tokens` | symbol and address of every token to register. The symbols are yours to choose |
+| a key under `adapters` | a label for one deployed adapter, also yours to choose |
+| `contract` | which contract in `src/adapters/` to deploy for it |
+| `args` | constructor arguments after the aggregator's address: the pool factory for `SolidlyAdapter`; network, vault and settings for `BancorV3Adapter`; none for the rest |
+| `lender` | the pool, pair or vault |
+| `tokens` (in a source) | the tokens this lender lends, by symbol. `NATIVE` registers it for the chain's coin |
+| `param` | the `param` column of [Supported lenders](#supported-lenders), usually a fee in ppm. 0 when left out |
+| `name` | for whoever reads the file. The script ignores it |
 
-The contracts compile for `paris` by default, so they deploy on any chain.
+One command deploys a chain:
+
+```bash
+npm run deploy -- --rpc-url <RPC> --private-key <KEY>
+```
+
+The script asks the RPC for its chain id and uses the file with that `chainId`. It deploys the
+aggregator if the chain has none, deploys each adapter that is missing, adds the tokens and sources
+that are not registered yet, and writes the addresses to `deployments/<chain>.json`.
+
+Run the same command again whenever the file changes. A new pool costs one transaction. A new
+adapter costs its deployment and one transaction for its sources. An unchanged file sends nothing
+and prints `nothing to do`. Commit `deployments/` so the next run finds the contracts.
+
+To see what a run would do without sending anything, leave out `--broadcast`:
+
+```bash
+FOUNDRY_PROFILE=deploy npm run forge -- script script/Deploy.s.sol --rpc-url <RPC> --sender <YOUR_ADDRESS>
+```
+
+What the script will and will not do:
+
+- It checks the chain for everything in the record. An address with no code there, or an adapter
+  that belongs to another aggregator, is deployed afresh.
+- Registration checks each pool on-chain: it has code, it is the right type, and it holds the
+  token. A wrong one fails the run with `BadSource(address, reason)` before any transaction is
+  sent.
+- It only adds. A source taken out of the file stays registered until the owner calls
+  `removeSource`. A lender already registered through a different adapter is reported and left as
+  it is.
+- The sender must be the aggregator's owner. `OWNER=0x...` hands ownership to that address at the
+  end of a run, and it must then call `acceptOwnership()`. From then on the new owner runs the
+  script.
+- For a chain that has no file, add `config/<name>.json` with its `chainId`. `CONFIG=<path>` forces
+  a particular file.
+
+The seven files hold the lenders the fork tests run against. Edit them to the tokens and pools you
+want before you deploy. `config/original.json` holds the two WETHs and 16 pools of the contract
+this project started from. It has no `chainId`, so it is used only with
+`CONFIG=config/original.json`.
+
+The contracts compile for `paris`, so they deploy on any chain. The `deploy` profile runs the
+script itself on a Cancun EVM, because registering a Uniswap V4 or PancakeSwap Infinity lender
+calls contracts that use transient storage.
 
 ## Owner calls
 
-The commands below use `cast`, which comes with a normal Foundry install (https://getfoundry.sh).
-A wallet or a block explorer that can call a contract function does the same job.
+Editing the chain's config file and running the deploy script again covers new tokens, pools and
+adapters. The same calls by hand use `cast`, which comes with a normal Foundry install
+(https://getfoundry.sh). A wallet or a block explorer that can call a contract function does the
+same job.
 
 Add a token. The second argument is `true` only for a WETH-style token:
 
@@ -472,7 +547,7 @@ Each of these has a test.
 
 | Suite | Files | Covers |
 |---|---|---|
-| Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest |
+| Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest; the deploy script on a first run and on reruns after the config grew |
 | Several tokens | `test/MultiToken.t.sol`, `MultiTokenProtocols.t.sol` | loans of two to twelve tokens, with and without native ETH; a lender shared by two tokens serves one; list order; per-token fee limits; `skip`; bad lists; strategies that underpay or re-enter |
 | Native ETH | `test/Native.t.sol` | ETH straight from the lenders that hold it, alone and mixed with unwrapped WETH; ranking by price; `skip`; underpaying strategies; forged callbacks; the ten token-only adapters refusing native |
 | Aggregator fee | `test/AggregatorFee.t.sol`, `test/fork/MainnetFee.t.sol` | the 0.001% ceiling; exact rounding; the fee in quotes and against `maxFees`; withdrawal by the owner only; borrowers who try to repay with fees held, locally and on mainnet |
@@ -482,6 +557,7 @@ Each of these has a test.
 | Mainnet, several tokens | `test/fork/MainnetSeveral.t.sol` | USDC, WETH, USDT, DAI and native ETH in one loan in every order; half of everything all five can give at once (14 lenders); gas |
 | Native ETH, live | `test/fork/NativeDirect.t.sol`, `MainnetNative.t.sol` | the native coin from Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), PancakeSwap Infinity (BNB Chain, Base) and Bancor V3; all the native ETH on Ethereum in one loan (17 lenders, 507k ETH) |
 | Locks | `test/fork/Locks.t.sol` | what each kind of lender locks while it lends, on its own chain |
+| Chain configs | `test/fork/Configs.t.sol` | the deploy script with each of the seven files in `config/` on a fork of its chain: every source registers, a second run sends nothing, and half of what the lenders hold of each token is borrowed in one loan |
 | Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus taking extra from the open Uniswap V4 PoolManager and Balancer V3 Vault, and draining a free lender with its own flash loan |
 | Newer versions | `test/fork/NewerVersions.t.sol` | Slipstream and Shadow pools with moving fees, Algebra Integral, Equalizer, Velodrome V1, Euler V2, Bancor V3, GHO, and current deployments on Base, Arbitrum and BNB Chain |
 | Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters on Base, Optimism, BNB Chain, Polygon and Arbitrum; a real fee change on Aerodrome |

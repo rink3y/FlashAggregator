@@ -1,0 +1,42 @@
+{
+  "chainId": 42161,
+  "wrappedNative": {
+    "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"
+  },
+  "tokens": {
+    "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+  },
+  "adapters": {
+    "UniswapV4": {
+      "contract": "UniswapV4Adapter",
+      "sources": [
+        { "name": "Uniswap V4 PoolManager", "lender": "0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32", "tokens": ["USDC", "WETH", "NATIVE"] }
+      ]
+    },
+    "Algebra": {
+      "contract": "AlgebraAdapter",
+      "sources": [
+        { "name": "Camelot V4 WETH/USDC", "lender": "0x20CdEA535dcF2B93BcE5e4dB8786Ac5163E28d81", "tokens": ["USDC", "WETH"] },
+        { "name": "Camelot V3 WETH/USDC (flat 0.01%)", "lender": "0xB1026b8e7276e7AC75410F1fcbbe21796e8f7526", "tokens": ["USDC", "WETH"], "param": 100 }
+      ]
+    },
+    "BalancerV2": {
+      "contract": "BalancerV2Adapter",
+      "sources": [
+        { "name": "Balancer V2 Vault", "lender": "0xBA12222222228d8Ba445958a75a0704d566BF2C8", "tokens": ["USDC"] }
+      ]
+    },
+    "BalancerV3": {
+      "contract": "BalancerV3Adapter",
+      "sources": [
+        { "name": "Balancer V3 Vault", "lender": "0xbA1333333333a1BA1108E8412f11850A5C319bA9", "tokens": ["USDC"] }
+      ]
+    },
+    "AaveV3": {
+      "contract": "AaveV3Adapter",
+      "sources": [
+        { "name": "Aave V3 Pool", "lender": "0x794a61358D6845594F94dc1DB02A252b5b4814aD", "tokens": ["USDC", "WETH"] }
+      ]
+    }
+  }
+}

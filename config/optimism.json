@@ -1,0 +1,33 @@
+{
+  "chainId": 10,
+  "wrappedNative": {
+    "WETH": "0x4200000000000000000000000000000000000006"
+  },
+  "tokens": {
+    "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+    "USDCe": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607"
+  },
+  "adapters": {
+    "UniswapV3": {
+      "contract": "UniswapV3Adapter",
+      "sources": [
+        { "name": "Velodrome Slipstream WETH/USDC", "lender": "0x478946BcD4a5a22b316470F5486fAfb928C0bA25", "tokens": ["USDC", "WETH"] }
+      ]
+    },
+    "Velodrome": {
+      "contract": "SolidlyAdapter",
+      "args": ["0xF1046053aa5682b4F9a81b5481394DA16BE5FF5a"],
+      "sources": [
+        { "name": "Velodrome V2 WETH/USDC volatile", "lender": "0xF4F2657AE744354bAcA871E56775e5083F7276Ab", "tokens": ["USDC", "WETH"] },
+        { "name": "Velodrome V2 USDC/USDC.e stable", "lender": "0x36E3c209B373b861c185ecdBb8b2EbDD98587BDb", "tokens": ["USDC", "USDCe"] }
+      ]
+    },
+    "VelodromeV1": {
+      "contract": "SolidlyAdapter",
+      "args": ["0x25CbdDb98b35ab1FF77413456B31EC81A6B6B746"],
+      "sources": [
+        { "name": "Velodrome V1 WETH/USDC.e volatile", "lender": "0x79c912FEF520be002c2B6e57EC4324e260f38E50", "tokens": ["USDCe", "WETH"] }
+      ]
+    }
+  }
+}

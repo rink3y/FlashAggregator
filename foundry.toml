@@ -16,6 +16,7 @@ fs_permissions = [
   { access = "read", path = "./node_modules" },
   { access = "read", path = "./config" },
   { access = "read", path = "./out" },
+  { access = "read-write", path = "./deployments" },
 ]
 
 [profile.default.fuzz]
@@ -32,3 +33,11 @@ fail_on_revert = false
 # real PoolManager uses transient storage:  FOUNDRY_PROFILE=latest forge test
 [profile.latest]
 evm_version = "cancun"
+
+# The deploy script. Contracts are still compiled for "paris", but the script
+# runs on a current EVM, because registering a Uniswap V4 or PancakeSwap
+# Infinity lender calls into contracts that use transient storage.
+[profile.deploy]
+evm_version = "cancun"
+additional_compiler_profiles = [{ name = "paris", evm_version = "paris" }]
+compilation_restrictions = [{ paths = "**", max_evm_version = "paris" }]
