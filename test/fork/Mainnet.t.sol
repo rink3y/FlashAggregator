@@ -57,6 +57,164 @@ contract RoundTripStrategy is IFlashStrategy {
     }
 }
 
+struct V4PoolKey {
+    address currency0;
+    address currency1;
+    uint24 fee;
+    int24 tickSpacing;
+    address hooks;
+}
+
+struct V4SwapParams {
+    bool zeroForOne;
+    int256 amountSpecified;
+    uint160 sqrtPriceLimitX96;
+}
+
+interface IV4Swap {
+    function unlock(bytes calldata data) external returns (bytes memory);
+    function swap(V4PoolKey memory key, V4SwapParams memory params, bytes calldata hookData)
+        external
+        returns (int256 delta);
+    function take(address currency, address to, uint256 amount) external;
+    function sync(address currency) external;
+    function settle() external payable returns (uint256);
+}
+
+/// Sells a token for ETH on a Uniswap V4 pool and buys it back, settling each
+/// swap in full with the PoolManager. The pool is ETH (currency0) / token.
+abstract contract V4RoundTrip {
+    uint160 private constant MIN_PRICE = 4295128739 + 1;
+    uint160 private constant MAX_PRICE = 1461446703485210103287273052203988822378723970342 - 1;
+
+    receive() external payable {}
+
+    function _roundTrip(address manager, V4PoolKey memory key, uint256 amountIn) internal returns (uint256 back) {
+        address token = key.currency1;
+        uint256 ethBefore = address(this).balance;
+
+        // token -> ETH: take the ETH out, pay the token in
+        int256 delta = IV4Swap(manager).swap(key, V4SwapParams(false, -int256(amountIn), MAX_PRICE), "");
+        uint256 eth = uint256(uint128(int128(delta >> 128)));
+        require(eth > 0 && int128(delta) == -int256(amountIn), "v4: first swap");
+        IV4Swap(manager).take(address(0), address(this), eth);
+        IV4Swap(manager).sync(token);
+        _transfer(token, manager, amountIn);
+        IV4Swap(manager).settle();
+
+        // ETH -> token: pay the ETH in, take the token out
+        delta = IV4Swap(manager).swap(key, V4SwapParams(true, -int256(eth), MIN_PRICE), "");
+        back = uint256(uint128(int128(delta)));
+        require(back > 0, "v4: second swap");
+        IV4Swap(manager).sync(address(0));
+        IV4Swap(manager).settle{value: eth}();
+        IV4Swap(manager).take(token, address(this), back);
+        require(address(this).balance == ethBefore, "v4: ETH left over");
+    }
+
+    function _transfer(address token, address to, uint256 amount) internal {
+        (bool ok, bytes memory ret) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "transfer failed");
+    }
+}
+
+/// What every Uniswap V4 router does: open the PoolManager itself, then trade.
+contract V4MiniRouter is V4RoundTrip {
+    address public immutable manager;
+
+    constructor(address manager_) {
+        manager = manager_;
+    }
+
+    /// Takes `amountIn` of the pool's token from the caller (needs an approval)
+    /// and sends back what the round trip returns.
+    function roundTrip(V4PoolKey calldata key, uint256 amountIn) external {
+        IV4Swap(manager).unlock(abi.encode(msg.sender, key, amountIn));
+    }
+
+    function unlockCallback(bytes calldata data) external returns (bytes memory) {
+        require(msg.sender == manager, "not the manager");
+        (address payer, V4PoolKey memory key, uint256 amountIn) = abi.decode(data, (address, V4PoolKey, uint256));
+        (bool ok, bytes memory ret) =
+            key.currency1.call(abi.encodeWithSelector(0x23b872dd, payer, address(this), amountIn));
+        require(ok && (ret.length == 0 || abi.decode(ret, (bool))), "pull failed");
+        _transfer(key.currency1, payer, _roundTrip(manager, key, amountIn));
+        return "";
+    }
+}
+
+/// A strategy that trades the whole loan on a Uniswap V4 pool and back: either
+/// by calling the PoolManager itself, or through a router.
+contract V4Trader is IFlashStrategy, V4RoundTrip {
+    address public immutable aggregator;
+    address public immutable manager;
+
+    constructor(address aggregator_, address manager_) {
+        aggregator = aggregator_;
+        manager = manager_;
+    }
+
+    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
+        external
+        payable
+    {
+        require(msg.sender == aggregator && initiator == address(this), "not my loan");
+        (V4PoolKey memory key, address router) = abi.decode(data, (V4PoolKey, address));
+        if (router == address(0)) {
+            _roundTrip(manager, key, amount);
+        } else {
+            (bool ok,) = token.call(abi.encodeWithSelector(0x095ea7b3, router, amount));
+            require(ok, "approve failed");
+            V4MiniRouter(payable(router)).roundTrip(key, amount);
+        }
+        _transfer(token, msg.sender, amount + fee);
+    }
+
+    function go(address token, uint256 amount, V4PoolKey calldata key, address router, address[] calldata skip)
+        external
+    {
+        FlashAggregator(payable(aggregator)).borrowWith(
+            token, amount, address(this), abi.encode(key, router), type(uint256).max, skip
+        );
+    }
+}
+
+interface IBalancerV2Swap {
+    struct SingleSwap {
+        bytes32 poolId;
+        uint8 kind;
+        address assetIn;
+        address assetOut;
+        uint256 amount;
+        bytes userData;
+    }
+
+    struct FundManagement {
+        address sender;
+        bool fromInternalBalance;
+        address recipient;
+        bool toInternalBalance;
+    }
+
+    function swap(SingleSwap memory singleSwap, FundManagement memory funds, uint256 limit, uint256 deadline)
+        external
+        payable
+        returns (uint256);
+}
+
+/// A strategy that makes one call during its loan and keeps the answer.
+contract ProbeStrategy is IFlashStrategy {
+    bool public ok;
+    bytes public result;
+
+    function execute(address, address token, uint256 amount, uint256 fee, bytes calldata data) external payable {
+        (address target, bytes memory call) = abi.decode(data, (address, bytes));
+        (ok, result) = target.call(call);
+        (bool sent,) = token.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, amount + fee));
+        require(sent, "repay failed");
+    }
+}
+
 /// The aggregator against Ethereum mainnet as it is right now: the real pools,
 /// vaults and tokens, with their real balances, fees and quirks.
 ///
@@ -236,6 +394,118 @@ contract MainnetForkTest is MainnetBase {
         console.log("round trip + loan cost (USDC, 6 decimals)", cost);
         assertGt(cost, 0);
         assertLt(cost, 2_000e6, "two 0.30% swaps and a 0.30% loan on 100k");
+    }
+
+    // ETH / USDC 0.05% on Uniswap V4, no hooks.
+    function _v4EthUsdc() internal pure returns (V4PoolKey memory) {
+        return V4PoolKey(address(0), USDC, 500, 10, address(0));
+    }
+
+    /// Uniswap V4 keeps every pool in one contract, and that contract is open
+    /// for the whole loan. A strategy that talks to it directly can trade on
+    /// any of its pools while borrowing from it: nothing to skip.
+    function test_fork_strategyTradesOnUniswapV4WhileBorrowingFromIt() public onFork {
+        _add(USDC, v4, UNI4_MANAGER);
+        V4Trader trader = new V4Trader(address(agg), UNI4_MANAGER);
+        _fund(USDC, address(trader), 5_000e6); // to cover the swap fees it loses
+
+        uint256 amount = 100_000e6;
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(USDC, amount);
+        assertEq(legs.length, 1);
+        assertEq(legs[0].lender, UNI4_MANAGER);
+        assertEq(fee, 0);
+
+        uint256 managerUsdc = IERC20Min(USDC).balanceOf(UNI4_MANAGER);
+        uint256 managerEth = UNI4_MANAGER.balance;
+        uint256 before = IERC20Min(USDC).balanceOf(address(trader));
+        uint256 traderEth = address(trader).balance; // test addresses can hold dust on mainnet
+
+        trader.go(USDC, amount, _v4EthUsdc(), address(0), new address[](0));
+
+        uint256 cost = before - IERC20Min(USDC).balanceOf(address(trader));
+        console.log("V4 round trip on 100k USDC while borrowing from V4, cost (6 decimals)", cost);
+        assertGt(cost, 0);
+        assertLt(cost, 1_000e6, "two 0.05% swaps on 100k, free loan");
+        // What the trader lost stayed in the pool; the loan itself left no trace.
+        assertEq(IERC20Min(USDC).balanceOf(UNI4_MANAGER), managerUsdc + cost);
+        assertEq(UNI4_MANAGER.balance, managerEth);
+        assertEq(address(trader).balance, traderEth, "all the ETH it bought went back in");
+        _assertNothingLeftBehind(USDC);
+    }
+
+    /// A router opens the PoolManager itself, and it cannot be opened twice.
+    /// So a strategy that trades through a router has to skip the PoolManager.
+    function test_fork_routerOnUniswapV4NeedsThePoolManagerSkipped() public onFork {
+        _add(USDC, v4, UNI4_MANAGER);
+        _add(USDC, v2, UNI2_USDC_WETH);
+        V4Trader trader = new V4Trader(address(agg), UNI4_MANAGER);
+        V4MiniRouter router = new V4MiniRouter(UNI4_MANAGER);
+        _fund(USDC, address(trader), 5_000e6);
+
+        uint256 amount = 100_000e6;
+        address[] memory skip = new address[](1);
+        skip[0] = UNI4_MANAGER;
+
+        // Free and big: the PoolManager is the lender unless told otherwise.
+        (FlashAggregator.Leg[] memory legs,) = agg.plan(USDC, amount);
+        assertEq(legs[0].lender, UNI4_MANAGER);
+        vm.expectRevert(abi.encodeWithSignature("AlreadyUnlocked()"));
+        trader.go(USDC, amount, _v4EthUsdc(), address(router), new address[](0));
+
+        // Skipped: the loan comes from the V2 pair and the router trades freely.
+        assertEq(agg.availableWith(USDC, skip), agg.available(USDC) - IERC20Min(USDC).balanceOf(UNI4_MANAGER));
+        uint256 repay = agg.quoteWith(USDC, amount, skip);
+        (legs,) = agg.planWith(USDC, amount, skip);
+        assertEq(legs[0].lender, UNI2_USDC_WETH);
+
+        uint256 before = IERC20Min(USDC).balanceOf(address(trader));
+        uint256 routerUsdc = IERC20Min(USDC).balanceOf(address(router));
+        uint256 routerEth = address(router).balance;
+        trader.go(USDC, amount, _v4EthUsdc(), address(router), skip);
+        uint256 cost = before - IERC20Min(USDC).balanceOf(address(trader));
+        console.log("V4 round trip through a router, loan from a V2 pair, cost (6 decimals)", cost);
+        assertGt(cost, repay - amount, "the loan fee plus what the swaps lost");
+        assertLt(cost, repay - amount + 1_000e6);
+        assertEq(IERC20Min(USDC).balanceOf(address(router)), routerUsdc, "the router kept nothing");
+        assertEq(address(router).balance, routerEth, "the router kept nothing");
+        _assertNothingLeftBehind(USDC);
+    }
+
+    /// Balancer V2 is one contract with one lock: while it lends, none of its
+    /// pools can be traded. Skipping the Vault is the only way to trade there.
+    function test_fork_balancerV2IsLockedAsAWholeWhileItLends() public onFork {
+        _add(USDC, bal2, BALANCER_V2);
+        _add(USDC, v2, UNI2_USDC_WETH);
+        ProbeStrategy probe = new ProbeStrategy();
+        _fund(USDC, address(probe), 1_000e6);
+
+        // A swap on a pool that does not exist: the lock is checked before anything else.
+        bytes memory swap = abi.encodeCall(
+            IBalancerV2Swap.swap,
+            (
+                IBalancerV2Swap.SingleSwap(bytes32(0), 0, USDC, WETH, 1e6, ""),
+                IBalancerV2Swap.FundManagement(address(probe), false, payable(address(probe)), false),
+                0,
+                type(uint256).max
+            )
+        );
+        bytes memory locked = abi.encodeWithSignature("Error(string)", "BAL#400");
+        uint256 amount = 10_000e6;
+        address[] memory skip = new address[](1);
+        skip[0] = BALANCER_V2;
+
+        (FlashAggregator.Leg[] memory legs,) = agg.plan(USDC, amount);
+        assertEq(legs[0].lender, BALANCER_V2);
+        vm.prank(alice);
+        agg.borrow(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap));
+        assertFalse(probe.ok());
+        assertEq(probe.result(), locked, "Balancer V2 answers 'reentrancy' to a swap during its own loan");
+
+        vm.prank(alice);
+        agg.borrowWith(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap), type(uint256).max, skip);
+        assertFalse(probe.ok());
+        assertTrue(keccak256(probe.result()) != keccak256(locked), "not locked once it is skipped");
+        assertEq(probe.result(), abi.encodeWithSignature("Error(string)", "BAL#500"), "it got as far as the pool lookup");
     }
 
     // =========================================================================

@@ -253,6 +253,73 @@ contract FlashAggregatorTest is Base {
         agg.planWith(w1, max, skip);
     }
 
+    function test_quoteWith_matchesWhatBorrowWithCharges() public {
+        address w1 = address(weth1);
+        address[] memory skip = new address[](2);
+        skip[0] = pool005;
+        skip[1] = pool030;
+
+        (, uint256 planned) = agg.planWith(w1, 120 ether, skip);
+        uint256 repay = agg.quoteWith(w1, 120 ether, skip);
+        assertEq(repay, 120 ether + planned);
+        assertGt(repay, agg.quote(w1, 120 ether), "the skipped lenders were the cheap ones");
+
+        _fundStrategy(w1, planned);
+        agg.borrowWith(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), repay - 120 ether, skip);
+        assertEq(_bal(w1, address(strat)), 0, "the strategy paid exactly the quoted fee");
+    }
+
+    function test_availableWith_leavesOutTheSkippedLenders() public {
+        address w1 = address(weth1);
+        address[] memory skip = new address[](1);
+        skip[0] = pairBig;
+
+        uint256 all = agg.available(w1);
+        uint256 left = agg.availableWith(w1, skip);
+        assertEq(left, all - 99.9 ether);
+
+        // Exactly that much can be borrowed with the same list, and not one wei more.
+        agg.quoteWith(w1, left, skip);
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, left + 1, left));
+        agg.quoteWith(w1, left + 1, skip);
+    }
+
+    function test_withHelpers_anEmptyListChangesNothing() public view {
+        address w1 = address(weth1);
+        address[] memory none = new address[](0);
+        assertEq(agg.quoteWith(w1, 120 ether, none), agg.quote(w1, 120 ether));
+        assertEq(agg.availableWith(w1, none), agg.available(w1));
+        assertEq(agg.quoteWith(address(0), 120 ether, none), agg.quote(address(0), 120 ether));
+        assertEq(agg.availableWith(address(0), none), agg.available(address(0)));
+    }
+
+    function test_withHelpers_unknownSkipEntriesAreIgnored() public view {
+        address w1 = address(weth1);
+        address[] memory skip = new address[](2);
+        skip[0] = address(0xdead);
+        skip[1] = address(0);
+        assertEq(agg.quoteWith(w1, 120 ether, skip), agg.quote(w1, 120 ether));
+        assertEq(agg.availableWith(w1, skip), agg.available(w1));
+    }
+
+    function test_withHelpers_rejectUnknownTokens() public {
+        address[] memory none = new address[](0);
+        vm.expectRevert();
+        agg.quoteWith(address(0xbeef), 1 ether, none);
+        vm.expectRevert();
+        agg.availableWith(address(0xbeef), none);
+    }
+
+    function test_availableWith_everythingSkippedIsZero() public view {
+        address w1 = address(weth1);
+        FlashAggregator.Source[] memory all = agg.sources(w1);
+        address[] memory skip = new address[](all.length);
+        for (uint256 i; i < all.length; ++i) {
+            skip[i] = all[i].lender;
+        }
+        assertEq(agg.availableWith(w1, skip), 0);
+    }
+
     // =========================================================================
     // Native mode
     // =========================================================================

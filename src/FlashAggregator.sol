@@ -330,16 +330,38 @@ contract FlashAggregator is IFlashCore {
     ///   token = address(0)         -> native ETH from all wrapped-native tokens combined
     /// Reverts with NotEnoughLiquidity if the sources can't cover `amount`.
     function quote(address token, uint256 amount) external view returns (uint256 totalRepay) {
-        _requireBorrowable(token);
-        (, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, new address[](0));
-        if (covered < amount) revert NotEnoughLiquidity(amount, covered);
-        return amount + totalFee;
+        return _quote(token, amount, new address[](0));
+    }
+
+    /// quote() for a borrowWith() that skips the lenders in `skip`.
+    function quoteWith(address token, uint256 amount, address[] calldata skip)
+        external
+        view
+        returns (uint256 totalRepay)
+    {
+        return _quote(token, amount, skip);
     }
 
     /// Max you can borrow right now (token = address(0) for the combined native book).
     function available(address token) external view returns (uint256) {
+        return _available(token, new address[](0));
+    }
+
+    /// available() for a borrowWith() that skips the lenders in `skip`.
+    function availableWith(address token, address[] calldata skip) external view returns (uint256) {
+        return _available(token, skip);
+    }
+
+    function _quote(address token, uint256 amount, address[] memory skip) private view returns (uint256) {
         _requireBorrowable(token);
-        (,, uint256 covered) = _buildPlan(token, type(uint256).max, new address[](0));
+        (, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, skip);
+        if (covered < amount) revert NotEnoughLiquidity(amount, covered);
+        return amount + totalFee;
+    }
+
+    function _available(address token, address[] memory skip) private view returns (uint256) {
+        _requireBorrowable(token);
+        (,, uint256 covered) = _buildPlan(token, type(uint256).max, skip);
         return covered;
     }
 

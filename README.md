@@ -16,7 +16,8 @@ borrowWith(token, amount, strategy, data, maxFee, skip)
 ```
 
 The same loan with two guards: it reverts if the total fee would be above `maxFee`, and it never
-borrows from the lenders listed in `skip`.
+borrows from the lenders listed in `skip`. Both are optional: `borrow` has neither, and in
+`borrowWith` an empty list skips nothing and `type(uint256).max` allows any fee.
 
 Nothing is hardcoded. The core contract knows no protocol and no address. Everything is added by the owner:
 
@@ -221,7 +222,9 @@ Use `token = address(0)` for the combined native book.
 | `quote(token, amount)` | total you must pay back (amount + all fees) |
 | `available(token)` | the most you can borrow right now |
 | `plan(token, amount)` | the exact lenders, amounts and fees a borrow would use |
-| `planWith(token, amount, skip)` | the same, leaving out the lenders in `skip` |
+| `quoteWith(token, amount, skip)` | `quote`, leaving out the lenders in `skip` |
+| `availableWith(token, skip)` | `available`, leaving out the lenders in `skip` |
+| `planWith(token, amount, skip)` | `plan`, leaving out the lenders in `skip` |
 | `tokens()`, `sources(token)`, `sourceCount(token)` | the registry |
 
 ## Write a strategy
@@ -254,10 +257,22 @@ contract MyStrategy is IFlashStrategy {
 
 Things to know:
 
-- **A lender is locked while its loan is open.** A V2 pair or V3 pool you borrowed from will revert
-  if your strategy tries to swap on it in the same transaction, the Balancer V2 Vault refuses swaps
-  while it is lending, and routers cannot open a second `unlock` on the V4 PoolManager or Balancer V3
-  Vault. Put the lenders your strategy trades on in `skip` when you call `borrowWith`.
+- **A lender is locked while its loan is open.** Put the lenders your strategy trades on in `skip`
+  when you call `borrowWith`. A `skip` entry is a lender's address, so how much you give up depends
+  on how the protocol is built:
+
+  | Lender | What is locked during its loan | What to skip if you trade there |
+  |---|---|---|
+  | Uniswap V2 / V3 forks, Algebra, Solidly pairs | only that pool | only that pool; the DEX's other pools still lend |
+  | Euler V2 | only that vault | that vault |
+  | Balancer V2, Bancor V3 | the whole contract, every pool in it | the Vault / the network |
+  | Uniswap V4, Balancer V3, PancakeSwap Infinity | nothing, the contract is open | nothing if your strategy calls it directly; the contract if you go through a router |
+  | Aave, Morpho, ERC-3156 lenders | nothing | nothing |
+
+  A contract that holds every pool lends from one shared balance and has one lock, so there is no
+  single pool inside it to skip. It is also one lender in the registry: skipping it leaves all the
+  others. The Uniswap V2 pair, Uniswap V4 and Balancer V2 rows are tested on mainnet; the Euler,
+  Bancor, Balancer V3 and Infinity rows follow from how those contracts are written.
 - **The fee is decided when the transaction runs**, not when you called `quote()`. If the cheap
   liquidity is gone by then (someone can remove it on purpose), the same call costs more. Pass a
   `maxFee` to `borrowWith`, or check `fee` inside your strategy.
@@ -270,7 +285,11 @@ Things to know:
   every registered WETH lender dry (16 lenders) used about 2.4M gas.
 - **Your strategy may use an unlocked lender itself.** While a Uniswap V4 or Balancer V3 loan is
   open, your strategy can `take` / `sendTo` more from the same contract, as long as it settles what
-  it took. Settling anything on the adapter's behalf makes the lender reject the whole transaction.
+  it took. On Uniswap V4 it can also swap on any pool by calling `PoolManager.swap` itself and
+  settling its own side (tested on mainnet: 100,000 USDC to ETH and back while the PoolManager was
+  the lender). A router cannot: it calls `unlock`, which fails with `AlreadyUnlocked()` until the
+  PoolManager is in `skip`. Settling anything on the adapter's behalf makes the lender reject the
+  whole transaction.
 
 ## Add a protocol
 
@@ -315,7 +334,7 @@ The contracts have not had a professional audit.
 | Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest |
 | Attacks | `test/Attacks.t.sol` | what an account with no special rights can try: forged callbacks through the real lenders, repaying one loan with another, strategies that are not strategies, a lender that calls back twice, a token with transfer hooks, overflow and underflow at every boundary, dust and donation griefing, forced ETH |
 | Invariants | `test/Invariants.t.sol` | random sequences of loans, abuse attempts, donations and forced ETH (7 properties, 3,200 random actions each per run), checking after every action that no lender, adapter or the aggregator lost anything and no forged call ever succeeded |
-| Mainnet | `test/fork/Mainnet.t.sol` | every adapter against the live contracts on Ethereum: 1 wei, an odd amount and the lender's whole balance, for WETH, USDC, USDT and DAI; all lenders of a token emptied in one loan; native ETH; a strategy that really trades; random amounts |
+| Mainnet | `test/fork/Mainnet.t.sol` | every adapter against the live contracts on Ethereum: 1 wei, an odd amount and the lender's whole balance, for WETH, USDC, USDT and DAI; all lenders of a token emptied in one loan; native ETH; strategies that really trade during the loan (on a skipped V2 pair, directly on Uniswap V4 while borrowing from it, through a V4 router with the PoolManager skipped); the Balancer V2 lock; random amounts |
 | Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus what only they allow: taking extra from the unlocked Uniswap V4 PoolManager and Balancer V3 Vault, meddling with their settlement, draining a free lender in the same transaction with its own flash loan, donating to every lender |
 | Newer versions | `test/fork/NewerVersions.t.sol` | the newer versions and remaining variants, live: Slipstream and Shadow pools whose fee moves, Algebra Integral, Equalizer and Velodrome V1, Euler V2, Bancor V3 (including a fee set by Bancor's own admin), GHO; and the current Uniswap V3 / V4, PancakeSwap V2 / V3, Aave V3, Morpho and Balancer deployments on Base, Arbitrum and BNB Chain |
 | Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters against the live contracts on Base, Optimism, BNB Chain, Polygon and Arbitrum: 1 wei, an odd amount and everything the lender has; the planned fee compared with what the pool itself asks; a real fee change on Aerodrome; taking extra from the open PancakeSwap vault |
