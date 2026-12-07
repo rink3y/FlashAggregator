@@ -24,6 +24,9 @@ contract DeployTest is Test {
     bytes32 internal constant SOURCE_ADDED = keccak256("SourceAdded(address,address,address,uint96)");
     bytes32 internal constant TOKEN_ADDED = keccak256("TokenAdded(address,bool)");
     bytes32 internal constant FEE_SET = keccak256("AggregatorFeeSet(uint256)");
+    bytes32 internal constant MIN_SET = keccak256("MinLiquiditySet(address,uint128)");
+    bytes32 internal constant SOURCE_REMOVED = keccak256("SourceRemoved(address,address)");
+    bytes32 internal constant TOKEN_REMOVED = keccak256("TokenRemoved(address)");
 
     Deploy internal script;
 
@@ -214,6 +217,173 @@ contract DeployTest is Test {
         _sync(_withFee("10000000000001"), "");
     }
 
+    // =========================================================================
+    // minLiquidity, next to its token
+    // =========================================================================
+
+    function _withMin(string memory wethMin, string memory usdcEntry) internal pure returns (string memory) {
+        return string.concat(
+            '{"wrappedNative":{"WETH":{"address":"0x00000000000000000000000000000000000000E1","minLiquidity":"',
+            wethMin,
+            '"}},"tokens":{"USDC":',
+            usdcEntry,
+            '},"adapters":{',
+            V2_ONE,
+            "}}"
+        );
+    }
+
+    function test_minLiquidity_isSetFromTheConfig() public {
+        vm.mockCall(WETH, abi.encodeWithSignature("decimals()"), abi.encode(uint8(18)));
+        vm.mockCall(USDC, abi.encodeWithSignature("decimals()"), abi.encode(uint8(6)));
+        string memory usdc = '{"address":"0x00000000000000000000000000000000000000C1","minLiquidity":"1000000000"}';
+
+        (FlashAggregator agg, string memory record) = _sync(_withMin("1500000000000000000", usdc), "");
+        assertEq(agg.minLiquidity(WETH), 1.5 ether, "raw units, as written");
+        assertEq(agg.minLiquidity(USDC), 1000e6);
+        assertTrue(agg.isWrappedNative(WETH));
+        assertEq(agg.sourceCount(USDC), 1, "sources still find the token");
+
+        vm.recordLogs();
+        _sync(_withMin("1500000000000000000", usdc), record);
+        assertEq(vm.getRecordedLogs().length, 0, "the same numbers again send nothing");
+
+        vm.recordLogs();
+        _sync(_withMin("2000000000000000000", usdc), record);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(logs.length, 1, "one minimum changed, one transaction");
+        assertEq(_count(logs, MIN_SET), 1);
+        assertEq(agg.minLiquidity(WETH), 2 ether);
+        assertEq(agg.minLiquidity(USDC), 1000e6);
+    }
+
+    function test_minLiquidity_notInTheConfig_isLeftAlone() public {
+        string memory usdc = '{"address":"0x00000000000000000000000000000000000000C1","minLiquidity":"1000000000"}';
+        (FlashAggregator agg, string memory record) = _sync(_withMin("5", usdc), "");
+
+        // no minLiquidity on USDC any more, and the plain "SYM": "0x..." form
+        vm.recordLogs();
+        _sync(_withMin("5", '"0x00000000000000000000000000000000000000C1"'), record);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(agg.minLiquidity(USDC), 1000e6);
+    }
+
+    function test_minLiquidity_tooLarge_isRefused() public {
+        vm.expectRevert(bytes("Deploy: minLiquidity too large for WETH"));
+        _sync(_withMin("340282366920938463463374607431768211456", '"0x00000000000000000000000000000000000000C1"'), "");
+    }
+
+    // =========================================================================
+    // Prune
+    // =========================================================================
+
+    function _prune(string memory config, string memory record) internal returns (uint256) {
+        return script.pruneWith(config, record, address(script));
+    }
+
+    function test_prune_nothingToRemove() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(string.concat(V2_TWO, ",", V3)), "");
+        vm.recordLogs();
+        assertEq(_prune(_cfg(string.concat(V2_TWO, ",", V3)), record), 0);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(agg.sourceCount(WETH), 4);
+        assertEq(agg.sourceCount(USDC), 2);
+    }
+
+    function test_prune_removesASourceTakenOutOfTheFile() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(V2_TWO), "");
+        uint64 nonce = vm.getNonce(address(script));
+
+        vm.recordLogs();
+        assertEq(_prune(_cfg(V2_ONE), record), 1);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(logs.length, 1);
+        assertEq(_count(logs, SOURCE_REMOVED), 1);
+        assertEq(agg.sourceCount(WETH), 1);
+        assertEq(agg.sources(WETH)[0].lender, PAIR_A, "the pair still in the file stays");
+        assertEq(agg.sourceCount(USDC), 1);
+        assertEq(vm.getNonce(address(script)), nonce, "prune deploys nothing");
+    }
+
+    function test_prune_removesAWholeAdaptersSources() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(string.concat(V2_ONE, ",", V3)), "");
+        assertEq(_prune(_cfg(V2_ONE), record), 3);
+        assertEq(agg.sourceCount(WETH), 1);
+        assertEq(agg.sourceCount(USDC), 1);
+        assertEq(agg.sources(USDC)[0].lender, PAIR_A);
+    }
+
+    function test_prune_removesATokenTakenOutOfTheFile() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(V2_ONE), "");
+        string memory noUsdc = string.concat(
+            '{"wrappedNative":{"WETH":"0x00000000000000000000000000000000000000E1"},"tokens":{},"adapters":{',
+            '"UniswapV2":{"contract":"UniswapV2Adapter","sources":[',
+            '{"lender":"0x00000000000000000000000000000000000000A1","tokens":["WETH"],"param":2500}]}}}'
+        );
+        vm.recordLogs();
+        assertEq(_prune(noUsdc, record), 1);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_count(logs, TOKEN_REMOVED), 1);
+        assertFalse(agg.isToken(USDC));
+        assertEq(agg.sourceCount(USDC), 0, "its sources went with it");
+        assertTrue(agg.isToken(WETH));
+        assertEq(agg.sourceCount(WETH), 1);
+    }
+
+    /// A pool whose fee changed in the file: prune removes it, deploy puts it
+    /// back with the new fee.
+    function test_prune_thenDeploy_changesAPoolsParam() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(V2_ONE), "");
+        assertEq(agg.sources(WETH)[0].param & 0xFFFFFF, 2500);
+        string memory changed = _cfg(
+            string.concat(
+                '"UniswapV2":{"contract":"UniswapV2Adapter","sources":[',
+                '{"lender":"0x00000000000000000000000000000000000000A1","tokens":["WETH","USDC"],"param":3000}]}'
+            )
+        );
+
+        vm.recordLogs();
+        _sync(changed, record);
+        assertEq(vm.getRecordedLogs().length, 0, "deploy alone leaves a registered pool as it is");
+        assertEq(agg.sources(WETH)[0].param & 0xFFFFFF, 2500);
+
+        assertEq(_prune(changed, record), 2, "both of the pair's sources");
+        assertEq(agg.sourceCount(WETH) + agg.sourceCount(USDC), 0);
+
+        _sync(changed, record);
+        assertEq(agg.sources(WETH)[0].param & 0xFFFFFF, 3000);
+        assertEq(agg.sources(USDC)[0].param & 0xFFFFFF, 3000);
+        assertEq(_prune(changed, record), 0);
+    }
+
+    function test_prune_tokenWhoseWrappedFlagChanged() public {
+        (FlashAggregator agg, string memory record) = _sync(_cfg(V2_ONE), "");
+        string memory swapped = string.concat(
+            '{"wrappedNative":{"WETH":"0x00000000000000000000000000000000000000E1",',
+            '"USDC":"0x00000000000000000000000000000000000000C1"},"tokens":{},"adapters":{',
+            V2_ONE,
+            "}}"
+        );
+        assertEq(_prune(swapped, record), 1);
+        assertFalse(agg.isToken(USDC));
+        _sync(swapped, record);
+        assertTrue(agg.isWrappedNative(USDC));
+        assertEq(agg.sourceCount(USDC), 1);
+    }
+
+    function test_prune_onlyTheOwner() public {
+        (, string memory record) = _sync(_cfg(V2_TWO), "");
+        Deploy other = new Deploy();
+        vm.expectRevert(bytes("Deploy: the sender is not the aggregator's owner"));
+        other.pruneWith(_cfg(V2_ONE), record, address(other));
+    }
+
+    function test_prune_recordOfAnAggregatorThatIsNotThere() public {
+        vm.expectRevert(bytes("Deploy: the recorded aggregator is not on this chain"));
+        _prune(_cfg(V2_ONE), '{"aggregator":"0x000000000000000000000000000000000000dEaD","adapters":{}}');
+    }
+
     function test_adapterTakenOutOfTheConfig_staysOnRecord() public {
         (, string memory record) = _sync(_cfg(string.concat(V2_ONE, ",", V3)), "");
         address v3 = vm.parseJsonAddress(record, ".adapters.UniswapV3");
@@ -309,8 +479,8 @@ contract DeployTest is Test {
     /// The pools of the contract this project started from.
     function test_originalConfig() public {
         string memory config = vm.readFile("config/original.json");
-        address w1 = vm.parseJsonAddress(config, ".wrappedNative.WNATIVE1");
-        address w2 = vm.parseJsonAddress(config, ".wrappedNative.WNATIVE2");
+        address w1 = vm.parseJsonAddress(config, ".wrappedNative.WNATIVE1.address");
+        address w2 = vm.parseJsonAddress(config, ".wrappedNative.WNATIVE2.address");
         _standIns(config, ".adapters.UniswapV2.sources[", false);
         _standIns(config, ".adapters.UniswapV3.sources[", true);
 
@@ -327,7 +497,7 @@ contract DeployTest is Test {
             if (!vm.keyExistsJson(config, item)) break;
             address lender = vm.parseJsonAddress(config, string.concat(item, ".lender"));
             string memory symbol = vm.parseJsonStringArray(config, string.concat(item, ".tokens"))[0];
-            address token = vm.parseJsonAddress(config, string.concat(".wrappedNative.", symbol));
+            address token = vm.parseJsonAddress(config, string.concat(".wrappedNative.", symbol, ".address"));
             vm.etch(lender, hex"00");
             vm.mockCall(lender, abi.encodeWithSignature("token0()"), abi.encode(token));
             vm.mockCall(lender, abi.encodeWithSignature("token1()"), abi.encode(address(0xdead)));

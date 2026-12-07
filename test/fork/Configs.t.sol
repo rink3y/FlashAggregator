@@ -65,6 +65,7 @@ contract ConfigsForkTest is Test {
         assertEq(address(again), address(agg));
         assertEq(record2, record);
         assertEq(vm.getRecordedLogs().length, 0, "the second run changes nothing");
+        assertEq(script.pruneWith(config, record, address(script)), 0, "and there is nothing to prune");
 
         _borrowEach(agg, config, ".wrappedNative", true);
         _borrowEach(agg, config, ".tokens", false);
@@ -83,7 +84,7 @@ contract ConfigsForkTest is Test {
     function _borrowEach(FlashAggregator agg, string memory config, string memory key, bool wrapped) internal {
         string[] memory symbols = vm.parseJsonKeys(config, key);
         for (uint256 i; i < symbols.length; ++i) {
-            _borrowHalf(agg, symbols[i], vm.parseJsonAddress(config, string.concat(key, ".", symbols[i])), wrapped);
+            _borrowHalf(agg, symbols[i], vm.parseJsonAddress(config, string.concat(key, ".", symbols[i], ".address")), wrapped);
         }
     }
 

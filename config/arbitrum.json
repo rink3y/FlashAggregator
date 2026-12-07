@@ -1,11 +1,14 @@
 {
   "chainId": 42161,
+  "rpc": "ARBITRUM_RPC_URL",
+  "key": "PK_KEY",
+  "explorerKey": "ETHERSCAN_API_KEY",
   "aggregatorFee": 0,
   "wrappedNative": {
-    "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"
+    "WETH": { "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1" }
   },
   "tokens": {
-    "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+    "USDC": { "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831" }
   },
   "adapters": {
     "UniswapV4": {

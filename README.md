@@ -207,15 +207,38 @@ suite again.
 ## Deploy
 
 Every chain has a file in `config/`. Seven ship with the repo: `ethereum.json`, `base.json`,
-`bsc.json`, `arbitrum.json`, `optimism.json`, `polygon.json` and `sonic.json`. A file lists the
-chain's tokens and, under each adapter, the lenders that adapter serves:
+`bsc.json`, `arbitrum.json`, `optimism.json`, `polygon.json` and `sonic.json`. The file name is the
+chain's name in every command below.
+
+The private key, the RPC URLs and the explorer key live in `.env`, which git ignores. Copy the
+example and fill it in:
+
+```bash
+cp .env.example .env
+```
+
+```
+PK_KEY=0x<YOUR_PRIVATE_KEY>
+BASE_RPC_URL=https://<YOUR_RPC>
+ETHERSCAN_API_KEY=<YOUR_EXPLORER_KEY>
+```
+
+A config file names those variables and never holds their values. It lists the chain's tokens and,
+under each adapter, the lenders that adapter serves:
 
 ```json
 {
   "chainId": 8453,
+  "rpc": "BASE_RPC_URL",
+  "key": "PK_KEY",
+  "explorerKey": "ETHERSCAN_API_KEY",
   "aggregatorFee": 0,
-  "wrappedNative": { "WETH": "0x4200000000000000000000000000000000000006" },
-  "tokens": { "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+  "wrappedNative": {
+    "WETH": { "address": "0x4200000000000000000000000000000000000006" }
+  },
+  "tokens": {
+    "USDC": { "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "minLiquidity": "1000000" }
+  },
   "adapters": {
     "UniswapV2": {
       "contract": "UniswapV2Adapter",
@@ -243,9 +266,14 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
 
 | Field | Meaning |
 |---|---|
-| `chainId` | the chain this file is for |
+| `chainId` | the chain this file is for. A run against an RPC of another chain stops |
+| `rpc` | the name of the `.env` variable that holds the chain's RPC URL |
+| `key` | the name of the `.env` variable that holds the owner's private key |
+| `explorerKey` | the name of the `.env` variable that holds the block explorer's API key, for verification |
 | `aggregatorFee` | the aggregator's own fee, scaled by 1e18: `10000000000000` is 0.001%, the maximum, and `0` is off |
-| `wrappedNative`, `tokens` | symbol and address of every token to register. The symbols are yours to choose |
+| `wrappedNative`, `tokens` | every token to register, by a symbol of your choosing |
+| `address` | the token's address |
+| `minLiquidity` | optional. The smallest amount a lender of this token must hold to be used, in the token's smallest units, in quotes |
 | a key under `adapters` | a label for one deployed adapter, also yours to choose |
 | `contract` | which contract in `src/adapters/` to deploy for it |
 | `args` | constructor arguments after the aggregator's address: the pool factory for `SolidlyAdapter`; network, vault and settings for `BancorV3Adapter`; none for the rest |
@@ -261,62 +289,129 @@ from that pool revert. Set it too high and the loan overpays the pool. Uniswap V
 Algebra pools need no `param`, because their adapters read the fee from the chain on every loan.
 Camelot V3 is the exception and takes `"param": 100`.
 
-The script only adds, so changing `param` on a pool that is already registered has no effect. Call
-`removeSource(token, lender)` first and run the script again.
+`minLiquidity` is written in the token's smallest units, the same number the contract stores, so
+the script never has to trust a token's decimals. `"1000000"` is 1 USDC on Base, where USDC has 6
+decimals. On BNB Chain, where USDT has 18, 1,000 USDT is `"1000000000000000000000"`. The quotes
+keep a number that long exact. When the script sets one it prints the amount both ways, so a
+missing zero shows before you send:
 
-`aggregatorFee` is the one setting where the file wins. Change the number and run the script, and
-the fee on-chain changes to match, down as well as up. A value above the maximum stops the run
-before anything is sent. Delete the line to manage the fee by hand with `setAggregatorFee`.
-
-One command deploys a chain:
-
-```bash
-npm run deploy -- --rpc-url <RPC> --private-key <KEY>
+```
+set minLiquidity of USDT to 1000000000000000000000 raw = 1000 USDT (18 decimals)
 ```
 
-The script asks the RPC for its chain id and uses the file with that `chainId`. It deploys the
-aggregator if the chain has none, deploys each adapter that is missing, adds the tokens and sources
-that are not registered yet, and writes the addresses to `deployments/<chain>.json`.
+### Commands
 
-Run the same command again whenever the file changes. A new pool costs one transaction. A new
-adapter costs its deployment and one transaction for its sources. An unchanged file sends nothing
-and prints `nothing to do`. Commit `deployments/` so the next run finds the contracts.
+| Command | What it does |
+|---|---|
+| `npm run deploy:dry <chain>` | prints what `deploy` would do. Sends nothing, writes nothing |
+| `npm run deploy <chain>` | deploys and registers what the file has and the chain lacks, then verifies what it deployed |
+| `npm run prune:dry <chain>` | prints what `prune` would remove. Sends nothing |
+| `npm run prune <chain>` | removes from the aggregator what is registered on-chain and no longer in the file |
+| `npm run verify <chain>` | verifies the aggregator and every adapter of that chain again |
 
-To see what a run would do without sending anything, leave out `--broadcast`:
+A first deployment of Base is two commands:
 
 ```bash
-FOUNDRY_PROFILE=deploy npm run forge -- script script/Deploy.s.sol --rpc-url <RPC> --sender <YOUR_ADDRESS>
+npm run deploy:dry base
 ```
 
-What the script will and will not do:
+```bash
+npm run deploy base
+```
 
-- It checks the chain for everything in the record. An address with no code there, or an adapter
-  that belongs to another aggregator, is deployed afresh.
+### What deploy does
+
+It deploys the aggregator if the chain has none and each adapter that is missing. It adds the
+tokens and sources that are not registered yet. It sets `aggregatorFee` and every `minLiquidity`
+that differs from the chain. Then it writes the addresses to `deployed/<chain>.json`:
+
+```json
+{
+  "aggregator": "0x<AGGREGATOR>",
+  "adapters": {
+    "UniswapV2": "0x<ADAPTER>",
+    "UniswapV4": "0x<ADAPTER>",
+    "Aerodrome": "0x<ADAPTER>"
+  }
+}
+```
+
+Run the same command again whenever the config changes. A new pool costs one transaction. A new
+adapter costs its deployment and one transaction for its sources. A new token adds that token and
+nothing else. An unchanged file sends nothing and prints `nothing to do`. Commit `deployed/` so the
+next run finds the contracts.
+
+For `aggregatorFee` and `minLiquidity` the file wins. Change the number and run `deploy`, and the
+value on-chain changes to match, down as well as up. A fee above the maximum stops the run before
+anything is sent. A deleted line leaves the value on-chain as it is. To clear a minimum, set it to
+`"0"`.
+
+Deploy never removes anything. A source or token taken out of the file stays registered until you
+run `prune`. A lender already registered through a different adapter is reported and left as it
+is. One registered with a different `param` is left as it is too, and `prune:dry` lists it.
+
+### What prune removes
+
+`prune` compares the aggregator with the file and removes four things:
+
+- a source that is no longer in the file
+- a source whose adapter or `param` in the file differs from the one on-chain
+- a token that is no longer in the file, with all its sources
+- a token that moved between `wrappedNative` and `tokens`
+
+It deploys nothing and adds nothing. To change a pool's `param`, edit the file, run `prune`, then
+run `deploy`, which registers the pool again with the new value. Run `prune:dry` first every time.
+A token left out of the file by mistake loses all its sources.
+
+### Verification
+
+`deploy` passes `--verify` to forge whenever the variable named in `explorerKey` is set, so the
+contracts it deploys are submitted to the block explorer in the same run. Without that variable it
+deploys and prints `Not verifying`. Explorers sometimes refuse a contract that is seconds old.
+`npm run verify <chain>` submits everything in `deployed/<chain>.json` again and is safe to repeat.
+
+### Other ways to sign
+
+Anything after `--` goes to forge unchanged. A hardware wallet replaces the key in `.env`:
+
+```bash
+npm run deploy base -- --ledger
+```
+
+A dry run needs no key if you name the sender:
+
+```bash
+npm run deploy:dry base -- --sender <YOUR_ADDRESS>
+```
+
+`--rpc-url <RPC>` after `--` overrides the URL from `.env` for one run.
+
+### Notes
+
+- The script checks the chain for everything in the record. An address with no code there, or an
+  adapter that belongs to another aggregator, is deployed afresh.
 - Registration checks each pool on-chain: it has code, it is the right type, and it holds the
   token. A wrong one fails the run with `BadSource(address, reason)` before any transaction is
   sent.
-- It only adds. A source taken out of the file stays registered until the owner calls
-  `removeSource`. A lender already registered through a different adapter is reported and left as
-  it is.
-- The sender must be the aggregator's owner. `OWNER=0x...` hands ownership to that address at the
-  end of a run, and it must then call `acceptOwnership()`. From then on the new owner runs the
-  script.
-- For a chain that has no file, add `config/<name>.json` with its `chainId`. `CONFIG=<path>` forces
-  a particular file.
+- The sender must be the aggregator's owner. `OWNER=0x... npm run deploy <chain>` hands ownership
+  to that address at the end of a run, and it must then call `acceptOwnership()`. From then on the
+  new owner runs the commands.
+- For a chain that has no file, add `config/<name>.json` with its `chainId` and the name of its
+  RPC variable, then run `npm run deploy <name>`.
 
 The seven files hold the lenders the fork tests run against. Edit them to the tokens and pools you
 want before you deploy. `config/original.json` holds the two WETHs and 16 pools of the contract
-this project started from. It has no `chainId`, so it is used only with
-`CONFIG=config/original.json`.
+this project started from. It has no `chainId` and reads its RPC from `RPC_URL`.
 
-The contracts compile for `paris`, so they deploy on any chain. The `deploy` profile runs the
-script itself on a Cancun EVM, because registering a Uniswap V4 or PancakeSwap Infinity lender
-calls contracts that use transient storage.
+The contracts compile for `paris`, so they deploy on any chain. The commands run the script itself
+on a Cancun EVM, because registering a Uniswap V4 or PancakeSwap Infinity lender calls contracts
+that use transient storage.
 
 ## Owner calls
 
-Editing the chain's config file and running the deploy script again covers new tokens, pools and
-adapters. The same calls by hand use `cast`, which comes with a normal Foundry install
+Editing the chain's config file and running `npm run deploy <chain>` covers new tokens, pools,
+adapters, the fee and the minimums, and `npm run prune <chain>` covers removals. The same calls by
+hand use `cast`, which comes with a normal Foundry install
 (https://getfoundry.sh). A wallet or a block explorer that can call a contract function does the
 same job.
 
@@ -370,7 +465,8 @@ The rest of the owner's functions: `addSources(...)` for a batch, `removeSource(
 `setMinLiquidity(token, min)` makes the aggregator ignore sources of `token` that can lend less
 than `min` at that moment. Every lender in a loan costs gas, and anyone can send 1 wei to an empty
 lender to pull it into a loan. Set `min` to an amount that is not worth a lender's gas, for example
-1 USDC (`1000000`). The default is 0 and ignores nothing.
+1 USDC (`1000000`). The default is 0 and ignores nothing. In a config file it is the token's
+`minLiquidity`.
 
 ## The aggregator's fee
 
@@ -386,7 +482,8 @@ aggregator.rescue(address(0), treasury, amount);
 The rate is scaled by 1e18: `1e13` is 0.001%, the maximum, and 0 switches the fee off. At the
 maximum, a loan of 1,000,000 USDC pays 10 USDC.
 
-The deploy script sets it for you from `"aggregatorFee"` in the chain's config file.
+`npm run deploy <chain>` sets it from `"aggregatorFee"` in the chain's config file, on the first
+run and on every later run where the number changed.
 
 The fee comes on top of the lenders' fees. It is included in the `fees` your strategy receives, in
 `quote()` and in the `maxFees` check, so a strategy needs no change. The aggregator takes it in the
@@ -577,7 +674,7 @@ Each of these has a test.
 
 | Suite | Files | Covers |
 |---|---|---|
-| Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest; the deploy script on a first run and on reruns after the config grew |
+| Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest; the deploy script on a first run and on reruns after the config grew, the fee and minimums set from the file, and what `prune` removes |
 | Several tokens | `test/MultiToken.t.sol`, `MultiTokenProtocols.t.sol` | loans of two to twelve tokens, with and without native ETH; a lender shared by two tokens serves one; list order; per-token fee limits; `skip`; bad lists; strategies that underpay or re-enter |
 | Native ETH | `test/Native.t.sol` | ETH straight from the lenders that hold it, alone and mixed with unwrapped WETH; ranking by price; `skip`; underpaying strategies; forged callbacks; the ten token-only adapters refusing native |
 | Aggregator fee | `test/AggregatorFee.t.sol`, `test/fork/MainnetFee.t.sol` | the 0.001% ceiling; exact rounding; the fee in quotes and against `maxFees`; withdrawal by the owner only; borrowers who try to repay with fees held, locally and on mainnet |
@@ -587,7 +684,7 @@ Each of these has a test.
 | Mainnet, several tokens | `test/fork/MainnetSeveral.t.sol` | USDC, WETH, USDT, DAI and native ETH in one loan in every order; half of everything all five can give at once (14 lenders); gas |
 | Native ETH, live | `test/fork/NativeDirect.t.sol`, `MainnetNative.t.sol` | the native coin from Uniswap V4 (Ethereum, Base, Arbitrum, BNB Chain), PancakeSwap Infinity (BNB Chain, Base) and Bancor V3; all the native ETH on Ethereum in one loan (17 lenders, 507k ETH) |
 | Locks | `test/fork/Locks.t.sol` | what each kind of lender locks while it lends, on its own chain |
-| Chain configs | `test/fork/Configs.t.sol` | the deploy script with each of the seven files in `config/` on a fork of its chain: every source registers, a second run sends nothing, and half of what the lenders hold of each token is borrowed in one loan |
+| Chain configs | `test/fork/Configs.t.sol` | the deploy script with each of the seven files in `config/` on a fork of its chain: every source registers, a second run sends nothing, `prune` finds nothing to remove, and half of what the lenders hold of each token is borrowed in one loan |
 | Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus taking extra from the open Uniswap V4 PoolManager and Balancer V3 Vault, and draining a free lender with its own flash loan |
 | Newer versions | `test/fork/NewerVersions.t.sol` | Slipstream and Shadow pools with moving fees, Algebra Integral, Equalizer, Velodrome V1, Euler V2, Bancor V3, GHO, Lista Moolah, and current deployments on Base, Arbitrum and BNB Chain |
 | Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters on Base, Optimism, BNB Chain, Polygon and Arbitrum; a real fee change on Aerodrome |

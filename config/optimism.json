@@ -1,12 +1,15 @@
 {
   "chainId": 10,
+  "rpc": "OPTIMISM_RPC_URL",
+  "key": "PK_KEY",
+  "explorerKey": "ETHERSCAN_API_KEY",
   "aggregatorFee": 0,
   "wrappedNative": {
-    "WETH": "0x4200000000000000000000000000000000000006"
+    "WETH": { "address": "0x4200000000000000000000000000000000000006" }
   },
   "tokens": {
-    "USDC": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
-    "USDCe": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607"
+    "USDC": { "address": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85" },
+    "USDCe": { "address": "0x7F5c764cBc14f9669B88837ca1490cCa17c31607" }
   },
   "adapters": {
     "UniswapV3": {

@@ -21,20 +21,23 @@ import {MorphoAdapter} from "../src/adapters/MorphoAdapter.sol";
 
 interface IAdapterCore {
     function core() external view returns (address);
+    function prepare(address lender, address token, uint96 param) external view returns (uint96);
 }
 
 /// Brings one chain in line with its file in config/. Run it as often as you
 /// like: it deploys and registers only what is missing.
 ///
-///   npm run deploy -- --rpc-url <RPC> --private-key <KEY>
+///   npm run deploy <chain>        add what the file has and the chain lacks
+///   npm run prune <chain>         remove what the chain has and the file lacks
+///   npm run deploy:dry <chain>    the same two, sending nothing
+///   npm run prune:dry <chain>
 ///
-/// That is `forge script script/Deploy.s.sol --broadcast` with
-/// FOUNDRY_PROFILE=deploy. Leave --broadcast out for a dry run.
+/// These call this script through script/cli.mjs, which picks config/<chain>.json
+/// and the RPC it names. What was deployed is kept in deployed/<chain>.json.
 ///
-/// The config file is the one whose "chainId" is the chain of the RPC.
-/// What was deployed is kept in deployments/<same name>.json.
-///
-///   CONFIG=path/to/file.json   use this file, whatever its chainId
+/// Run with forge directly, it needs FOUNDRY_PROFILE=deploy and takes:
+///   CONFIG=path/to/file.json   the file to use (default: the one in config/
+///                              whose "chainId" is the chain of the RPC)
 ///   OWNER=0x...                hand ownership to this address when done
 ///                              (it must call acceptOwnership() afterwards)
 contract Deploy is Script {
@@ -44,14 +47,19 @@ contract Deploy is Script {
     uint96[] private _newParams;
     uint256 private _changes;
 
+    // What the file says should be registered, for prune.
+    address[] private _fileTokens;
+    address[] private _fileLenders;
+    address[] private _fileAdapters;
+    uint96[] private _fileParams;
+
     function run() external returns (FlashAggregator agg) {
         _requireCurrentEvm();
         (string memory name, string memory config) = _config();
-        string memory path = string.concat("deployments/", name, ".json");
+        string memory path = string.concat("deployed/", name, ".json");
         string memory record = vm.exists(path) ? vm.readFile(path) : "";
 
-        vm.startBroadcast();
-        (, address deployer,) = vm.readCallers();
+        address deployer = _startBroadcast(config);
         (agg, record) = sync(config, record, deployer);
 
         address newOwner = vm.envOr("OWNER", deployer);
@@ -60,13 +68,24 @@ contract Deploy is Script {
 
         // A dry run deploys nothing, so it must not leave a record behind.
         if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast) || vm.isContext(VmSafe.ForgeContext.ScriptResume)) {
-            vm.createDir("deployments", true);
+            vm.createDir("deployed", true);
             vm.writeFile(path, record);
         }
         console.log("FlashAggregator:", address(agg));
     }
 
-    /// `record` is the content of the deployments file, or "" on a first run.
+    function prune() external {
+        _requireCurrentEvm();
+        (string memory name, string memory config) = _config();
+        string memory path = string.concat("deployed/", name, ".json");
+        require(vm.exists(path), string.concat("Deploy: nothing is deployed yet, there is no ", path));
+
+        address deployer = _startBroadcast(config);
+        pruneWith(config, vm.readFile(path), deployer);
+        vm.stopBroadcast();
+    }
+
+    /// `record` is the content of the deployed/ file, or "" on a first run.
     /// `deployer` must be the caller, and the aggregator's owner once it exists.
     function sync(string memory config, string memory record, address deployer)
         public
@@ -110,12 +129,59 @@ contract Deploy is Script {
         if (!vm.keyExistsJson(config, key)) return;
         string[] memory symbols = vm.parseJsonKeys(config, key);
         for (uint256 i; i < symbols.length; ++i) {
-            address token = vm.parseJsonAddress(config, string.concat(key, ".", symbols[i]));
-            if (agg.isToken(token)) continue;
-            agg.addToken(token, wrappedNative);
-            ++_changes;
-            console.log("added token", symbols[i], token);
+            string memory item = string.concat(key, ".", symbols[i]);
+            address token = _addressAt(config, item);
+            if (!agg.isToken(token)) {
+                agg.addToken(token, wrappedNative);
+                ++_changes;
+                console.log("added token", symbols[i], token);
+            }
+            _setMinLiquidity(agg, config, item, symbols[i], token);
         }
+    }
+
+    /// A token is written "SYM": "0x..." or "SYM": { "address": "0x...", "minLiquidity": "..." }.
+    function _addressAt(string memory config, string memory item) private view returns (address) {
+        string memory inner = string.concat(item, ".address");
+        return vm.parseJsonAddress(config, vm.keyExistsJson(config, inner) ? inner : item);
+    }
+
+    /// In the token's smallest units. A token without "minLiquidity" is left alone.
+    function _setMinLiquidity(
+        FlashAggregator agg,
+        string memory config,
+        string memory item,
+        string memory symbol,
+        address token
+    ) private {
+        string memory key = string.concat(item, ".minLiquidity");
+        if (!vm.keyExistsJson(config, key)) return;
+        uint256 min = vm.parseJsonUint(config, key);
+        require(min <= type(uint128).max, string.concat("Deploy: minLiquidity too large for ", symbol));
+        if (min == agg.minLiquidity(token)) return;
+        agg.setMinLiquidity(token, uint128(min));
+        ++_changes;
+        console.log(string.concat("set minLiquidity of ", symbol, " to ", vm.toString(min), " raw = ", _readable(token, min, symbol)));
+    }
+
+    /// For the log only: the amount in whole tokens, from the token's own decimals.
+    function _readable(address token, uint256 amount, string memory symbol) private view returns (string memory) {
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeWithSignature("decimals()"));
+        if (!ok || ret.length != 32) return "? (the token reports no decimals)";
+        uint256 decimals = abi.decode(ret, (uint256));
+        if (decimals > 36) return "? (odd decimals)";
+        uint256 unit = 10 ** decimals;
+        string memory out = vm.toString(amount / unit);
+        uint256 rest = amount % unit;
+        if (rest != 0) {
+            bytes memory digits = bytes(vm.toString(unit + rest)); // "1" then the fraction, zero-padded
+            uint256 end = digits.length;
+            while (digits[end - 1] == "0") --end;
+            bytes memory frac = new bytes(end - 1);
+            for (uint256 i = 1; i < end; ++i) frac[i - 1] = digits[i];
+            out = string.concat(out, ".", string(frac));
+        }
+        return string.concat(out, " ", symbol, " (", vm.toString(decimals), " decimals)");
     }
 
     /// The file decides the fee. A file without "aggregatorFee" leaves it alone.
@@ -222,10 +288,10 @@ contract Deploy is Script {
     function _token(string memory config, string memory symbol) private view returns (address) {
         if (keccak256(bytes(symbol)) == keccak256("NATIVE")) return address(0);
         string memory key = string.concat(".wrappedNative.", symbol);
-        if (vm.keyExistsJson(config, key)) return vm.parseJsonAddress(config, key);
+        if (vm.keyExistsJson(config, key)) return _addressAt(config, key);
         key = string.concat(".tokens.", symbol);
         require(vm.keyExistsJson(config, key), string.concat("Deploy: unknown token ", symbol));
-        return vm.parseJsonAddress(config, key);
+        return _addressAt(config, key);
     }
 
     function _adapterOf(FlashAggregator agg, address token, address lender) private view returns (address) {
@@ -237,8 +303,121 @@ contract Deploy is Script {
     }
 
     // =========================================================================
+    // Prune
+    // =========================================================================
+
+    /// Removes what is registered and is not in the file, or is in the file
+    /// with another adapter, param or wrapped-native flag (deploy adds those
+    /// back as the file has them). Never deploys or adds.
+    function pruneWith(string memory config, string memory record, address deployer) public returns (uint256 removed) {
+        address known = vm.parseJsonAddress(record, ".aggregator");
+        require(known.code.length != 0, "Deploy: the recorded aggregator is not on this chain");
+        FlashAggregator agg = FlashAggregator(payable(known));
+        require(agg.owner() == deployer, "Deploy: the sender is not the aggregator's owner");
+        _readFileSources(config, record, known);
+
+        address[] memory listed = agg.tokens();
+        for (uint256 i; i < listed.length; ++i) {
+            (bool inFile, bool wrapped) = _fileToken(config, listed[i]);
+            if (!inFile || wrapped != agg.isWrappedNative(listed[i])) {
+                console.log(
+                    inFile ? "removing token, its wrapped-native flag changed:" : "removing token, not in the file:",
+                    listed[i]
+                );
+                agg.removeToken(listed[i]);
+                ++removed;
+            } else {
+                removed += _pruneSources(agg, listed[i]);
+            }
+        }
+        removed += _pruneSources(agg, address(0));
+
+        delete _fileTokens;
+        delete _fileLenders;
+        delete _fileAdapters;
+        delete _fileParams;
+        if (removed == 0) console.log("nothing to remove");
+    }
+
+    function _pruneSources(FlashAggregator agg, address token) private returns (uint256 removed) {
+        FlashAggregator.Source[] memory list = agg.sources(token);
+        for (uint256 i; i < list.length; ++i) {
+            string memory why = _whyRemove(token, list[i]);
+            if (bytes(why).length == 0) continue;
+            console.log(string.concat("removing source, ", why, ":"), token, list[i].lender);
+            agg.removeSource(token, list[i].lender);
+            ++removed;
+        }
+    }
+
+    /// "" when the source is registered exactly as the file has it.
+    function _whyRemove(address token, FlashAggregator.Source memory s) private view returns (string memory) {
+        for (uint256 i; i < _fileLenders.length; ++i) {
+            if (_fileLenders[i] != s.lender || _fileTokens[i] != token) continue;
+            if (_fileAdapters[i] != s.adapter) return "its adapter changed";
+            try IAdapterCore(s.adapter).prepare(s.lender, token, _fileParams[i]) returns (uint96 stored) {
+                return stored == s.param ? "" : "its param changed";
+            } catch {
+                return ""; // the lender no longer answers: not for this script to judge
+            }
+        }
+        return "not in the file";
+    }
+
+    function _readFileSources(string memory config, string memory record, address agg) private {
+        string[] memory labels = vm.parseJsonKeys(config, ".adapters");
+        for (uint256 a; a < labels.length; ++a) {
+            address adapter = _recorded(record, labels[a], agg);
+            string memory list = string.concat(".adapters.", labels[a], ".sources[");
+            for (uint256 i;; ++i) {
+                string memory item = string.concat(list, vm.toString(i), "]");
+                if (!vm.keyExistsJson(config, item)) break;
+                address lender = vm.parseJsonAddress(config, string.concat(item, ".lender"));
+                uint256 param;
+                if (vm.keyExistsJson(config, string.concat(item, ".param"))) {
+                    param = vm.parseJsonUint(config, string.concat(item, ".param"));
+                }
+                string[] memory symbols = vm.parseJsonStringArray(config, string.concat(item, ".tokens"));
+                for (uint256 j; j < symbols.length; ++j) {
+                    _fileTokens.push(_token(config, symbols[j]));
+                    _fileLenders.push(lender);
+                    _fileAdapters.push(adapter);
+                    _fileParams.push(uint96(param));
+                }
+            }
+        }
+    }
+
+    function _fileToken(string memory config, address token) private view returns (bool inFile, bool wrapped) {
+        for (uint256 k; k < 2; ++k) {
+            string memory key = k == 0 ? ".wrappedNative" : ".tokens";
+            if (!vm.keyExistsJson(config, key)) continue;
+            string[] memory symbols = vm.parseJsonKeys(config, key);
+            for (uint256 i; i < symbols.length; ++i) {
+                if (_addressAt(config, string.concat(key, ".", symbols[i])) == token) return (true, k == 0);
+            }
+        }
+    }
+
+    // =========================================================================
     // Files
     // =========================================================================
+
+    /// Signs with the key the file names in "key", read from the environment
+    /// or .env, so the key is never on a command line. Without one it uses the
+    /// wallet given to forge (--ledger, --account, ...).
+    function _startBroadcast(string memory config) private returns (address deployer) {
+        string memory value;
+        if (vm.keyExistsJson(config, ".key")) value = vm.envOr(vm.parseJsonString(config, ".key"), string(""));
+        if (bytes(value).length == 0) {
+            vm.startBroadcast();
+        } else {
+            bytes memory v = bytes(value);
+            bool prefixed = v.length > 1 && v[0] == "0" && (v[1] == "x" || v[1] == "X");
+            vm.startBroadcast(vm.parseUint(prefixed ? value : string.concat("0x", value)));
+        }
+        (, deployer,) = vm.readCallers();
+    }
 
     /// Uniswap V4 and PancakeSwap Infinity use transient storage. On the
     /// default "paris" profile the calls that register them fail with a
@@ -252,7 +431,16 @@ contract Deploy is Script {
 
     function _config() private view returns (string memory name, string memory json) {
         string memory path = vm.envOr("CONFIG", string(""));
-        if (bytes(path).length != 0) return (_baseName(path), vm.readFile(path));
+        if (bytes(path).length != 0) {
+            json = vm.readFile(path);
+            if (vm.keyExistsJson(json, ".chainId")) {
+                require(
+                    vm.parseJsonUint(json, ".chainId") == block.chainid,
+                    string.concat("Deploy: ", path, " is for another chain than this RPC's, ", vm.toString(block.chainid))
+                );
+            }
+            return (_baseName(path), json);
+        }
 
         VmSafe.DirEntry[] memory files = vm.readDir("config");
         for (uint256 i; i < files.length; ++i) {
