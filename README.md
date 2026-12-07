@@ -332,7 +332,8 @@ npm run deploy base
 
 It deploys the aggregator if the chain has none and each adapter that is missing. It adds the
 tokens and sources that are not registered yet. It sets `aggregatorFee`, and any `minLiquidity`
-the file has, where they differ from the chain. Then it writes the addresses to `deployed/<chain>.json`:
+the file has, where they differ from the chain. Then it writes the addresses to
+`deployed/<chain>.json`:
 
 ```json
 {
