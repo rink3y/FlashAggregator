@@ -23,8 +23,9 @@ contract BalancerV2Adapter is BaseAdapter {
 
     constructor(address core_) BaseAdapter(core_) {}
 
-    function prepare(address vault, address, uint96) external view returns (uint96) {
+    function prepare(address vault, address token, uint96) external view returns (uint96) {
         _requireContract(vault);
+        _requireToken(vault, token);
         try IBalancerV2Vault(vault).getProtocolFeesCollector() returns (address) {}
         catch {
             revert BadSource(vault, "not a Balancer V2 vault");

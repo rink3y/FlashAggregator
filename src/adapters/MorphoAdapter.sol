@@ -17,8 +17,9 @@ contract MorphoAdapter is BaseAdapter {
 
     constructor(address core_) BaseAdapter(core_) {}
 
-    function prepare(address morpho, address, uint96) external view returns (uint96) {
+    function prepare(address morpho, address token, uint96) external view returns (uint96) {
         _requireContract(morpho);
+        _requireToken(morpho, token);
         return 0;
     }
 

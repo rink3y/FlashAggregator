@@ -416,7 +416,7 @@ contract NewerVersionsForkTest is ForkHarness {
         vm.prank(owner);
         agg.addSource(USDC, bancor, BANCOR_VAULT, 0);
         vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this)));
-        BancorV3Adapter(bancor).onFlashLoan(address(this), LINK, 1, 0, abi.encode(LINK, uint256(1), uint256(0), bytes("")));
+        BancorV3Adapter(payable(bancor)).onFlashLoan(address(this), LINK, 1, 0, abi.encode(LINK, uint256(1), uint256(0), bytes("")));
     }
 
     /// Aave's GHO flash minter, an ERC-3156 lender that creates GHO on the spot.

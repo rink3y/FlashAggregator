@@ -84,6 +84,7 @@ contract MainnetSeveralForkTest is MainnetBase {
     /// Where a lender keeps the token (nowhere for Maker, which mints it).
     function _holder(FlashAggregator.Leg memory leg) internal view returns (address) {
         if (leg.lender == MAKER_FLASH) return address(0);
+        if (leg.lender == BANCOR_NETWORK) return BANCOR_VAULT;
         if (leg.adapter == aave) return _aToken(leg.lender, leg.token);
         return leg.lender;
     }
@@ -104,7 +105,11 @@ contract MainnetSeveralForkTest is MainnetBase {
             covered[r] += legs[i].amount;
             fee[r] += legs[i].fee;
             if (i > 0) assertGe(r, legs[i - 1].index, "legs are grouped by token, in order");
-            assertEq(legs[i].token, tokens[r] == address(0) ? WETH : tokens[r], "leg lends the token it is for");
+            if (tokens[r] == address(0)) {
+                assertTrue(legs[i].token == WETH || legs[i].token == NATIVE, "native comes as ETH or as WETH");
+            } else {
+                assertEq(legs[i].token, tokens[r], "leg lends the token it is for");
+            }
             for (uint256 j; j < i; ++j) assertTrue(legs[j].lender != legs[i].lender, "a lender is used once");
         }
         for (uint256 r; r < tokens.length; ++r) {
@@ -125,7 +130,7 @@ contract MainnetSeveralForkTest is MainnetBase {
         uint256[] memory lenderHad = new uint256[](legs.length);
         for (uint256 i; i < legs.length; ++i) {
             address holder = _holder(legs[i]);
-            if (holder != address(0)) lenderHad[i] = IERC20Min(legs[i].token).balanceOf(holder);
+            if (holder != address(0)) lenderHad[i] = _bal(legs[i].token, holder);
         }
         uint256[] memory stratHad = new uint256[](tokens.length);
         uint256 native;
@@ -153,7 +158,7 @@ contract MainnetSeveralForkTest is MainnetBase {
         for (uint256 i; i < legs.length; ++i) {
             address holder = _holder(legs[i]);
             if (holder == address(0)) continue;
-            uint256 has = IERC20Min(legs[i].token).balanceOf(holder);
+            uint256 has = _bal(legs[i].token, holder);
             if (legs[i].adapter == v2 || legs[i].adapter == v3) {
                 assertEq(has, lenderHad[i] + legs[i].fee, "pool has its money and its fee");
             } else {
@@ -363,10 +368,12 @@ contract MainnetSeveralForkTest is MainnetBase {
         address[] memory tokens = _list(USDC, address(0), USDT, DAI, WETH);
         uint256[] memory amounts = _nums(1_000_000e6, 500 ether, 1_000_000e6, 1_000_000e18, 500 ether);
         uint256 lenderHad = IERC20Min(USDC).balanceOf(MORPHO);
+        // the strategy can pay every fee; it is only the last wei of WETH it holds back
+        (, uint256[] memory fees) = agg.plan(tokens, amounts);
+        for (uint256 r; r < tokens.length; ++r) _fund(tokens[r], address(strat), fees[r]);
+        uint256 owed = 500 ether + fees[4];
 
-        vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, WETH, 500 ether - 1, 500 ether)
-        );
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, WETH, owed - 1, owed));
         vm.prank(alice);
         agg.borrow(tokens, amounts, address(strat), abi.encode(TestStrategy.Mode.Short, address(0), bytes("")));
 

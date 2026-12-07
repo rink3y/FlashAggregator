@@ -536,7 +536,7 @@ contract MainnetAttacksTest is MainnetBase {
     /// can use it to pay.
     function test_fork_grief_strayFundsStayPut() public onFork {
         _addAll();
-        address[8] memory list = _adapters();
+        address[9] memory list = _adapters();
         _fund(USDT, address(agg), 777e6);
         _fund(WETH, address(agg), 3 ether);
         vm.deal(address(agg), 2 ether);
@@ -632,9 +632,18 @@ contract MainnetAttacksTest is MainnetBase {
         }
         _loan(address(0), agg.available(address(0)));
 
-        address[8] memory list = _adapters();
-        address[8] memory lenders =
-            [AAVE_V3, SPARK, MORPHO, MAKER_FLASH, BALANCER_V2, BALANCER_V3, UNI4_MANAGER, UNI3_USDC_WETH_005];
+        address[9] memory list = _adapters();
+        address[9] memory lenders = [
+            AAVE_V3,
+            SPARK,
+            MORPHO,
+            MAKER_FLASH,
+            BALANCER_V2,
+            BALANCER_V3,
+            UNI4_MANAGER,
+            UNI3_USDC_WETH_005,
+            BANCOR_NETWORK
+        ];
         for (uint256 t; t < tokens.length; ++t) {
             IAllowance token = IAllowance(tokens[t]);
             for (uint256 i; i < list.length; ++i) {

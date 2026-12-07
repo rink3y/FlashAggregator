@@ -24,6 +24,7 @@ contract ERC3156Adapter is BaseAdapter {
 
     function prepare(address lender, address token, uint96) external view returns (uint96) {
         _requireContract(lender);
+        _requireToken(lender, token);
         try IERC3156FlashLender(lender).maxFlashLoan(token) returns (uint256) {}
         catch {
             revert BadSource(lender, "not an ERC-3156 lender");

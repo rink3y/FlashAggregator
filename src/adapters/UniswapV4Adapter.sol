@@ -17,7 +17,8 @@ interface IPoolManager {
 /// lender = the PoolManager. Add it once per token you want to borrow from it.
 /// param  = unused (0).
 ///
-/// ERC-20 only: native ETH held by V4 pools is not borrowed through here.
+/// Native ETH: V4 pools hold real ETH, not WETH. Add the PoolManager as a
+/// source of address(0) and that ETH is lent as it is, with no unwrapping.
 contract UniswapV4Adapter is BaseAdapter {
     using SafeToken for address;
 
@@ -29,7 +30,7 @@ contract UniswapV4Adapter is BaseAdapter {
     }
 
     function liquidity(address manager, address token, uint96) external view returns (uint256 available, uint256) {
-        return (token.balanceOf(manager), 0);
+        return (_held(token, manager), 0);
     }
 
     function feeOn(address, address, uint96, uint256) external pure returns (uint256) {
@@ -45,10 +46,18 @@ contract UniswapV4Adapter is BaseAdapter {
         IPoolManager(msg.sender).take(token, core, amount);
         _handoff(address(this), ctx);
         // Paying the PoolManager is sync -> transfer -> settle, with nothing in
-        // between, so the repayment comes here first.
+        // between, so the repayment comes here first. Native ETH is paid as
+        // the value of settle() itself.
         IPoolManager(msg.sender).sync(token);
-        token.safeTransfer(msg.sender, amount);
-        IPoolManager(msg.sender).settle();
+        if (token == address(0)) {
+            IPoolManager(msg.sender).settle{value: amount}();
+        } else {
+            token.safeTransfer(msg.sender, amount);
+            IPoolManager(msg.sender).settle();
+        }
         return "";
     }
+
+    /// The aggregator's repayment of a native loan arrives here.
+    receive() external payable {}
 }

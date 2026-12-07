@@ -67,7 +67,12 @@ abstract contract Several is Base {
             covered[r] += legs[i].amount;
             fee[r] += legs[i].fee;
             if (i > 0) assertGe(r, legs[i - 1].index, "legs are grouped by token, in order");
-            if (tokens[r] == address(0)) assertTrue(agg.isWrappedNative(legs[i].token), "native comes from a WETH");
+            if (tokens[r] == address(0)) {
+                assertTrue(
+                    legs[i].token == address(0) || agg.isWrappedNative(legs[i].token),
+                    "native comes from a lender of native ETH or from a WETH"
+                );
+            }
             else assertEq(legs[i].token, tokens[r], "leg lends the token it is for");
             for (uint256 j; j < i; ++j) assertTrue(legs[j].lender != legs[i].lender, "a lender is used once");
         }
@@ -89,7 +94,9 @@ abstract contract Several is Base {
         uint256[] memory repay = agg.quoteWith(tokens, amounts, skip);
 
         uint256[] memory lenderHad = new uint256[](legs.length);
-        for (uint256 i; i < legs.length; ++i) lenderHad[i] = _bal(legs[i].token, _holder(legs[i].lender, legs[i].token));
+        for (uint256 i; i < legs.length; ++i) {
+            lenderHad[i] = _balance(legs[i].token, _holder(legs[i].lender, legs[i].token));
+        }
         uint256[] memory stratHad = new uint256[](tokens.length);
         uint256 native;
         for (uint256 r; r < tokens.length; ++r) {
@@ -117,12 +124,12 @@ abstract contract Several is Base {
         }
         for (uint256 i; i < legs.length; ++i) {
             assertApproxEqAbs(
-                _bal(legs[i].token, _holder(legs[i].lender, legs[i].token)),
+                _balance(legs[i].token, _holder(legs[i].lender, legs[i].token)),
                 lenderHad[i] + legs[i].fee,
                 _slack(legs[i].lender),
                 "lender has its money and its fee"
             );
-            assertEq(_bal(legs[i].token, address(agg)), 0);
+            assertEq(_balance(legs[i].token, address(agg)), 0);
         }
         assertEq(address(agg).balance, 0);
     }

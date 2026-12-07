@@ -262,6 +262,7 @@ contract MockInfinityVault {
     error LockerAlreadySet(address locker);
     error NoLocker();
     error CurrencyNotSettled();
+    error SettleNonNativeCurrencyWithValue();
 
     function getLocker() external view returns (address) {
         return _locker;
@@ -284,22 +285,36 @@ contract MockInfinityVault {
     function take(address currency, address to, uint256 amount) external {
         if (_locker == address(0)) revert NoLocker();
         _account(msg.sender, currency, -int256(amount));
-        // low-level, so tokens that return nothing (USDT) work too
-        (bool ok,) = currency.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        bool ok;
+        if (currency == address(0)) {
+            // the native coin, which the real Vault holds as it is
+            (ok,) = to.call{value: amount}("");
+        } else {
+            // low-level, so tokens that return nothing (USDT) work too
+            (ok,) = currency.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        }
         require(ok, "vault: transfer failed");
     }
 
     function sync(address currency) external {
         _syncedToken = currency;
-        _syncedReserve = IToken20(currency).balanceOf(address(this));
+        _syncedReserve = currency == address(0) ? 0 : IToken20(currency).balanceOf(address(this));
     }
 
     function settle() external payable returns (uint256 paid) {
         if (_locker == address(0)) revert NoLocker();
-        paid = IToken20(_syncedToken).balanceOf(address(this)) - _syncedReserve;
+        if (_syncedToken == address(0)) {
+            paid = msg.value; // native needs no sync, the value is the payment
+        } else {
+            if (msg.value > 0) revert SettleNonNativeCurrencyWithValue();
+            paid = IToken20(_syncedToken).balanceOf(address(this)) - _syncedReserve;
+        }
         _account(msg.sender, _syncedToken, int256(paid));
         _syncedToken = address(0);
     }
+
+    /// Liquidity providers' native coin.
+    receive() external payable {}
 
     function _account(address who, address currency, int256 change) private {
         int256 before = _delta[who][currency];
@@ -409,6 +424,9 @@ contract MockEulerVault {
 // back into itself before passing it on. Its fee comes from a settings contract.
 // =============================================================================
 
+// How Bancor names native ETH.
+address constant BANCOR_ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+
 contract MockBancorVault {
     address public network;
 
@@ -418,9 +436,13 @@ contract MockBancorVault {
 
     function withdrawFunds(address token, address to, uint256 amount) external {
         require(msg.sender == network, "vault: only the network");
-        (bool ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        bool ok;
+        if (token == BANCOR_ETH) (ok,) = to.call{value: amount}("");
+        else (ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
         require(ok, "vault: transfer failed");
     }
+
+    receive() external payable {}
 }
 
 contract MockBancorSettings {
@@ -451,7 +473,7 @@ contract MockBancorNetwork {
     function flashLoan(address token, uint256 amount, address recipient, bytes calldata data) external {
         if (!settings.isTokenWhitelisted(token)) revert NotWhitelisted();
         uint256 fee = (amount * settings.flashLoanFeePPM(token)) / 1_000_000; // rounds down
-        uint256 before = IToken20(token).balanceOf(address(this));
+        uint256 before = _own(token);
         masterVault.withdrawFunds(token, recipient, amount);
         (bool ok,) = recipient.call(
             abi.encodeWithSignature("onFlashLoan(address,address,uint256,uint256,bytes)", msg.sender, token, amount, fee, data)
@@ -462,9 +484,17 @@ contract MockBancorNetwork {
                 revert(0, returndatasize())
             }
         }
-        uint256 returned = IToken20(token).balanceOf(address(this)) - before;
+        uint256 returned = _own(token) - before;
         if (returned < amount + fee) revert InsufficientFlashLoanReturn();
-        (ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, address(masterVault), returned));
+        if (token == BANCOR_ETH) (ok,) = address(masterVault).call{value: returned}("");
+        else (ok,) = token.call(abi.encodeWithSelector(0xa9059cbb, address(masterVault), returned));
         require(ok, "network: transfer failed");
     }
+
+    function _own(address token) private view returns (uint256) {
+        return token == BANCOR_ETH ? address(this).balance : IToken20(token).balanceOf(address(this));
+    }
+
+    /// The repayment of a native loan.
+    receive() external payable {}
 }

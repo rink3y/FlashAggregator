@@ -188,7 +188,7 @@ contract OtherChainsForkTest is ForkHarness {
 
         // and nobody but the Vault, mid-loan, can make the adapter act
         vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this)));
-        PancakeInfinityAdapter(infinity).lockAcquired(abi.encode(BSC_USDT, amount, uint256(0), bytes("")));
+        PancakeInfinityAdapter(payable(infinity)).lockAcquired(abi.encode(BSC_USDT, amount, uint256(0), bytes("")));
     }
 
     function test_fork_bsc_thena() public {

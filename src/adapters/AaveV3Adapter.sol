@@ -32,6 +32,7 @@ contract AaveV3Adapter is BaseAdapter {
 
     function prepare(address pool, address token, uint96) external view returns (uint96) {
         _requireContract(pool);
+        _requireToken(pool, token);
         try IAavePool(pool).FLASHLOAN_PREMIUM_TOTAL() returns (uint128) {}
         catch {
             revert BadSource(pool, "not an Aave V3 pool");

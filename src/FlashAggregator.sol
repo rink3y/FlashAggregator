@@ -20,11 +20,16 @@ interface IWETH {
 //   tokens[i] = any registered token (a WETH, USDC, USDT, ...)
 //       -> borrow amounts[i] of that token, the strategy receives that token.
 //   tokens[i] = 0x0000000000000000000000000000000000000000
-//       -> NATIVE: borrow from the sources of ALL tokens registered as
-//          wrapped-native together, cheapest first, unwrap everything with
-//          withdraw(), and hand the strategy native ETH. The strategy pays back
-//          amount + fee in native ETH; the aggregator re-wraps (deposit) and
-//          repays each lender in the WETH it lent.
+//       -> NATIVE, from two kinds of lender mixed, cheapest first:
+//          - lenders that hold native ETH itself (Uniswap V4, PancakeSwap
+//            Infinity, Bancor): registered as sources of address(0), their ETH
+//            is borrowed as it is;
+//          - the sources of ALL tokens registered as wrapped-native: borrowed
+//            as WETH and unwrapped with withdraw().
+//          The strategy gets one sum of native ETH and pays back amount + fee
+//          in native ETH. The aggregator pays the lenders of ETH in ETH, wraps
+//          the rest again (deposit) and repays each other lender in the WETH
+//          it lent.
 //
 //   Nothing is hardcoded. This contract knows no protocol and no address:
 //
@@ -38,8 +43,10 @@ interface IWETH {
 //
 //   How a loan runs:
 //   - For each token in turn, asks every source of it what it can lend and at
-//     what price, skips the empty ones, sorts the rest cheapest first (bigger
-//     first on a tie) and greedily fills the amount across them.
+//     what price, skips the empty ones, sorts the rest cheapest first and
+//     greedily fills the amount across them. On a tie the source that covers
+//     more of the amount goes first; between two that cover it equally, a
+//     lender of native ETH itself (nothing to unwrap), then the bigger.
 //   - A lender is used once per loan: most are locked while a loan from them
 //     is open, so one that already lends one token is not asked for another.
 //     Tokens earlier in the list choose their lenders first.
@@ -179,7 +186,8 @@ contract FlashAggregator is IFlashCore {
     /// cheapest first, hand everything to `strategy` in one call, and repay
     /// everyone — one tx. Open to anyone.
     ///   tokens_[i] = a registered token  -> amounts[i] of that token
-    ///   tokens_[i] = address(0)          -> native ETH from all wrapped-native tokens combined
+    ///   tokens_[i] = address(0)          -> native ETH: from the lenders that hold it, and
+    ///                                       from all wrapped-native tokens, unwrapped
     /// A token may appear once.
     ///
     /// The fees are whatever the cheapest sources charge at the moment the
@@ -284,7 +292,7 @@ contract FlashAggregator is IFlashCore {
             _run(loan);
         }
 
-        l.token.safeTransfer(repayTo, l.amount + l.fee);
+        _pay(l.token, repayTo, l.amount + l.fee);
         emit LegRepaid(i, l.lender, l.token, l.amount, l.fee);
     }
 
@@ -332,7 +340,8 @@ contract FlashAggregator is IFlashCore {
         uint256 m = loan.legs.length;
         for (uint256 i; i < m; ++i) {
             Leg calldata l = loan.legs[i];
-            if (want[l.index] == address(0)) IWETH(l.token).withdraw(l.amount);
+            // a lender of native ETH itself (l.token = address(0)) needs no unwrapping
+            if (want[l.index] == address(0) && l.token != address(0)) IWETH(l.token).withdraw(l.amount);
         }
     }
 
@@ -340,7 +349,9 @@ contract FlashAggregator is IFlashCore {
         uint256 m = loan.legs.length;
         for (uint256 i; i < m; ++i) {
             Leg calldata l = loan.legs[i];
-            if (want[l.index] == address(0)) IWETH(l.token).deposit{value: l.amount + l.fee}();
+            if (want[l.index] == address(0) && l.token != address(0)) {
+                IWETH(l.token).deposit{value: l.amount + l.fee}();
+            }
         }
     }
 
@@ -375,6 +386,15 @@ contract FlashAggregator is IFlashCore {
         return token == address(0) ? address(this).balance : token.balanceOf(address(this));
     }
 
+    function _pay(address token, address to, uint256 amount) private {
+        if (token == address(0)) {
+            (bool ok,) = payable(to).call{value: amount}("");
+            if (!ok) revert TransferFailed();
+        } else {
+            token.safeTransfer(to, amount);
+        }
+    }
+
     function _legsFor(Leg[] memory legs, uint256 r) private pure returns (uint256 count) {
         for (uint256 i; i < legs.length; ++i) {
             if (legs[i].index == r) ++count;
@@ -388,7 +408,8 @@ contract FlashAggregator is IFlashCore {
     /// What you must pay back for each token (amount borrowed + all its fees)
     /// to borrow `amounts` of `tokens_` together.
     ///   tokens_[i] = a registered token -> that token only
-    ///   tokens_[i] = address(0)         -> native ETH from all wrapped-native tokens combined
+    ///   tokens_[i] = address(0)         -> native ETH: its own lenders and all wrapped-native
+    ///                                      tokens combined
     /// Reverts with NotEnoughLiquidity if the sources can't cover one of them.
     function quote(address[] calldata tokens_, uint256[] calldata amounts)
         external
@@ -507,15 +528,17 @@ contract FlashAggregator is IFlashCore {
         Leg[] memory cand;
         uint256 m;
         if (token == address(0)) {
-            uint256 n;
+            // lenders that hold native ETH itself, then every wrapped-native token
+            uint256 n = _sources[address(0)].length;
             uint256 wrapped;
             for (uint256 t; t < _tokens.length; ++t) {
                 if (!_info[_tokens[t]].wrappedNative) continue;
                 n += _sources[_tokens[t]].length;
                 ++wrapped;
             }
-            if (wrapped == 0) revert NoWrappedNative();
+            if (wrapped == 0 && n == 0) revert NoWrappedNative();
             cand = new Leg[](n);
+            m = _collect(address(0), index, skip, taken, cand, m);
             for (uint256 t; t < _tokens.length; ++t) {
                 if (_info[_tokens[t]].wrappedNative) m = _collect(_tokens[t], index, skip, taken, cand, m);
             }
@@ -524,11 +547,13 @@ contract FlashAggregator is IFlashCore {
             m = _collect(token, index, skip, taken, cand, m);
         }
 
-        // 2. insertion sort: cheapest rate first, larger source first on a tie
+        // 2. insertion sort: cheapest rate first; on a tie the source that
+        //    covers more of the amount, and between two that cover it equally
+        //    a lender of native ETH itself (nothing to unwrap), then the larger
         for (uint256 i = 1; i < m; ++i) {
             Leg memory c = cand[i];
             uint256 j = i;
-            while (j > 0 && _before(c, cand[j - 1])) {
+            while (j > 0 && _before(c, cand[j - 1], amount)) {
                 cand[j] = cand[j - 1];
                 --j;
             }
@@ -542,7 +567,8 @@ contract FlashAggregator is IFlashCore {
         for (uint256 i; i < m && remaining > 0; ++i) {
             Leg memory c = cand[i];
             // A lender can only be borrowed from once per transaction, so one
-            // that is listed under two WETHs is used for the first of them only.
+            // that is listed under two WETHs, or for native ETH and for a
+            // WETH, is used for the first of them only.
             if (token == address(0) && _used(legs, k, c.lender)) continue;
             uint256 take = c.amount < remaining ? c.amount : remaining;
             try IFlashAdapter(c.adapter).feeOn(c.lender, c.token, c.param, take) returns (uint256 fee) {
@@ -594,8 +620,18 @@ contract FlashAggregator is IFlashCore {
         return false;
     }
 
-    function _before(Leg memory a, Leg memory b) private pure returns (bool) {
-        return a.fee < b.fee || (a.fee == b.fee && a.amount > b.amount);
+    /// Does source `a` come before source `b` for a loan of `want`? While
+    /// sorting, .fee holds the rate and .amount what the source can lend.
+    function _before(Leg memory a, Leg memory b, uint256 want) private pure returns (bool) {
+        if (a.fee != b.fee) return a.fee < b.fee;
+        uint256 coversA = a.amount < want ? a.amount : want;
+        uint256 coversB = b.amount < want ? b.amount : want;
+        if (coversA != coversB) return coversA > coversB;
+        // Both cover the same part of the loan. Native ETH that needs no
+        // unwrapping costs less gas than the same ETH borrowed as WETH.
+        bool nativeA = a.token == address(0);
+        if (nativeA != (b.token == address(0))) return nativeA;
+        return a.amount > b.amount;
     }
 
     function _contains(address[] memory list, address a) private pure returns (bool) {
@@ -632,7 +668,7 @@ contract FlashAggregator is IFlashCore {
     /// opening — and anyone can send 1 wei to an empty lender to make it look
     /// like a source. 0 (the default) switches the filter off.
     function setMinLiquidity(address token, uint128 min) external onlyOwner whenIdle {
-        if (!_info[token].listed) revert UnknownToken(token);
+        if (token != address(0) && !_info[token].listed) revert UnknownToken(token);
         _info[token].minLiquidity = min;
         emit MinLiquiditySet(token, min);
     }
@@ -661,6 +697,9 @@ contract FlashAggregator is IFlashCore {
     /// The adapter checks the lender on-chain and reverts with a reason if it
     /// can't lend that token. `param` is adapter-specific — see each adapter;
     /// 0 is always "use the default".
+    ///
+    /// token = address(0) registers a lender of native ETH itself (it needs no
+    /// addToken). Only adapters whose lender holds native ETH accept it.
     function addSource(address token, address adapter, address lender, uint96 param) external onlyOwner whenIdle {
         _addSource(token, adapter, lender, param);
     }
@@ -691,7 +730,7 @@ contract FlashAggregator is IFlashCore {
     }
 
     function _addSource(address token, address adapter, address lender, uint96 param) private {
-        if (!_info[token].listed) revert UnknownToken(token);
+        if (token != address(0) && !_info[token].listed) revert UnknownToken(token);
         if (lender == address(0)) revert ZeroAddress();
         if (_slot[token][lender] != 0) revert SourceExists(token, lender);
         if (adapter.code.length == 0) revert BadAdapter(adapter);

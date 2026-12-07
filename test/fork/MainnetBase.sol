@@ -13,6 +13,7 @@ import {BalancerV3Adapter} from "../../src/adapters/BalancerV3Adapter.sol";
 import {AaveV3Adapter} from "../../src/adapters/AaveV3Adapter.sol";
 import {ERC3156Adapter} from "../../src/adapters/ERC3156Adapter.sol";
 import {MorphoAdapter} from "../../src/adapters/MorphoAdapter.sol";
+import {BancorV3Adapter} from "../../src/adapters/BancorV3Adapter.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
 import {One, OneLoanStrategy} from "../mocks/One.sol";
 
@@ -60,6 +61,12 @@ abstract contract MainnetBase is Test {
     address internal constant SPARK = 0xC13e21B648A5Ee794902342038FF3aDAB66BE987;
     address internal constant MORPHO = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
     address internal constant MAKER_FLASH = 0x60744434d6339a6B27d73d9Eda62b6F66a0a04FA;
+    address internal constant BANCOR_NETWORK = 0xeEF417e1D5CC832e619ae18D2F140De2999dD4fB;
+    address internal constant BANCOR_VAULT = 0x649765821D9f64198c905eC0B2B037a4a52Bc373;
+    address internal constant BANCOR_SETTINGS = 0x83E1814ba31F7ea95D216204BB45FE75Ce09b14F;
+
+    /// Native ETH: the "token" its lenders are registered for.
+    address internal constant NATIVE = address(0);
 
     // Not makeAddr("owner"): the private keys of such obvious names are public,
     // and on mainnet that address now carries code that forwards any ETH it
@@ -78,6 +85,7 @@ abstract contract MainnetBase is Test {
     address internal aave;
     address internal erc3156;
     address internal morpho;
+    address internal bancor;
 
     function setUp() public virtual {
         string memory url = vm.envOr("ETH_RPC_URL", string(""));
@@ -100,6 +108,7 @@ abstract contract MainnetBase is Test {
         aave = address(new AaveV3Adapter(address(agg)));
         erc3156 = address(new ERC3156Adapter(address(agg)));
         morpho = address(new MorphoAdapter(address(agg)));
+        bancor = address(new BancorV3Adapter(address(agg), BANCOR_NETWORK, BANCOR_VAULT, BANCOR_SETTINGS));
         vm.stopPrank();
 
         vm.startPrank(owner);
@@ -142,8 +151,8 @@ abstract contract MainnetBase is Test {
         return token == address(0) ? who.balance : IERC20Min(token).balanceOf(who);
     }
 
-    function _adapters() internal view returns (address[8] memory) {
-        return [v2, v3, v4, bal2, bal3, aave, erc3156, morpho];
+    function _adapters() internal view returns (address[9] memory) {
+        return [v2, v3, v4, bal2, bal3, aave, erc3156, morpho, bancor];
     }
 
     /// One loan of `amount`, with the strategy holding exactly the fee
@@ -165,10 +174,11 @@ abstract contract MainnetBase is Test {
         assertEq(address(agg).balance, 0, "aggregator holds no ETH");
         address t = token == address(0) ? WETH : token;
         assertEq(IERC20Min(t).balanceOf(address(agg)), 0, "aggregator holds no tokens");
-        address[8] memory list = _adapters();
+        address[9] memory list = _adapters();
         for (uint256 i; i < list.length; ++i) {
             // Aave rounds the premium to the nearest unit, we plan it rounded up
             assertLe(IERC20Min(t).balanceOf(list[i]), list[i] == aave ? 3 : 0, "adapter holds nothing");
+            assertEq(list[i].balance, 0, "adapter holds no ETH");
         }
     }
 
@@ -253,5 +263,13 @@ abstract contract MainnetBase is Test {
         _add(DAI, aave, SPARK);
         _add(DAI, morpho, MORPHO);
         _add(DAI, erc3156, MAKER_FLASH);
+
+        _addNativeLenders();
+    }
+
+    /// The lenders that hold native ETH itself: borrowed as it is, not unwrapped.
+    function _addNativeLenders() internal {
+        _add(NATIVE, v4, UNI4_MANAGER);
+        _add(NATIVE, bancor, BANCOR_NETWORK);
     }
 }

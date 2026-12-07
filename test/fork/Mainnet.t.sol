@@ -332,7 +332,8 @@ contract MainnetForkTest is MainnetBase {
     /// Native mode: every WETH lender, unwrapped into real ETH and wrapped back.
     function test_fork_wholeBook_nativeETH() public onFork {
         _addAll();
-        assertEq(agg.available(address(0)), agg.available(WETH));
+        // the WETH lenders, plus the ETH Uniswap V4 and Bancor hold as it is
+        assertGt(agg.available(address(0)), agg.available(WETH));
         _wholeBook(address(0));
         assertEq(strat.lastValue(), strat.lastAmount(), "strategy was paid in native ETH");
     }

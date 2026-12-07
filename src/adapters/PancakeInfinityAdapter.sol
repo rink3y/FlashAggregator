@@ -18,7 +18,8 @@ interface IInfinityVault {
 /// lender = the Vault. Add it once per token you want to borrow from it.
 /// param  = unused (0).
 ///
-/// ERC-20 only: native BNB / ETH held by the Vault is not borrowed through here.
+/// Native BNB / ETH: Infinity pools hold the real coin, not its wrapped token.
+/// Add the Vault as a source of address(0) and it is lent as it is.
 contract PancakeInfinityAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -32,7 +33,7 @@ contract PancakeInfinityAdapter is BaseAdapter {
     }
 
     function liquidity(address vault, address token, uint96) external view returns (uint256 available, uint256) {
-        return (token.balanceOf(vault), 0);
+        return (_held(token, vault), 0);
     }
 
     function feeOn(address, address, uint96, uint256) external pure returns (uint256) {
@@ -48,10 +49,18 @@ contract PancakeInfinityAdapter is BaseAdapter {
         IInfinityVault(msg.sender).take(token, core, amount);
         _handoff(address(this), ctx);
         // Paying the Vault is sync -> transfer -> settle, with nothing in
-        // between, so the repayment comes here first.
+        // between, so the repayment comes here first. The native coin is paid
+        // as the value of settle() itself.
         IInfinityVault(msg.sender).sync(token);
-        token.safeTransfer(msg.sender, amount);
-        IInfinityVault(msg.sender).settle();
+        if (token == address(0)) {
+            IInfinityVault(msg.sender).settle{value: amount}();
+        } else {
+            token.safeTransfer(msg.sender, amount);
+            IInfinityVault(msg.sender).settle();
+        }
         return "";
     }
+
+    /// The aggregator's repayment of a native loan arrives here.
+    receive() external payable {}
 }

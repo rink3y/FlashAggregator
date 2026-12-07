@@ -8,6 +8,15 @@ import {MockERC20, WETH9} from "./mocks/Tokens.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {ScriptedStrategy, ForceSend} from "./mocks/Attackers.sol";
 import {One} from "./mocks/One.sol";
+import {PancakeInfinityAdapter} from "../src/adapters/PancakeInfinityAdapter.sol";
+import {BancorV3Adapter} from "../src/adapters/BancorV3Adapter.sol";
+import {
+    MockInfinityVault,
+    MockBancorVault,
+    MockBancorSettings,
+    MockBancorNetwork,
+    BANCOR_ETH
+} from "./mocks/MoreLenders.sol";
 
 interface ISyncable {
     function sync() external;
@@ -263,9 +272,33 @@ contract InvariantsTest is Protocols {
     uint256 internal supplyAtStart;
     address[] internal everyone; // every address that may legitimately hold USDC
 
+    // lenders of native ETH itself: one free, one that charges
+    MockInfinityVault internal ethVault;
+    MockBancorVault internal bancorVault;
+    address internal infinityAdapter;
+    address internal bancorAdapter;
+
     function setUp() public override {
         super.setUp();
         _addEverything();
+
+        // native ETH straight from lenders that hold it, next to the WETH books
+        ethVault = new MockInfinityVault();
+        vm.deal(address(ethVault), 40 ether);
+        infinityAdapter = address(new PancakeInfinityAdapter(address(agg)));
+        bancorVault = new MockBancorVault();
+        MockBancorSettings settings = new MockBancorSettings();
+        MockBancorNetwork network = new MockBancorNetwork(bancorVault, settings);
+        bancorVault.setNetwork(address(network));
+        settings.whitelist(BANCOR_ETH, true);
+        settings.setFlashLoanFeePPM(BANCOR_ETH, 1000); // 0.1%, between the WETH pools
+        vm.deal(address(bancorVault), 25 ether);
+        bancorAdapter =
+            address(new BancorV3Adapter(address(agg), address(network), address(bancorVault), address(settings)));
+        vm.startPrank(owner);
+        agg.addSource(address(0), infinityAdapter, address(ethVault), 0);
+        agg.addSource(address(0), bancorAdapter, address(network), 0);
+        vm.stopPrank();
         // WETH books, so native mode has something to borrow
         _addV2(address(weth1), _v2Pair(address(weth1), 80 ether));
         _addV2(address(weth2), _v2Pair(address(weth2), 60 ether));
@@ -353,6 +386,15 @@ contract InvariantsTest is Protocols {
         }
     }
 
+    /// The lenders of native ETH never end a step with less ETH than they
+    /// started with, and their adapters never hold any.
+    function invariant_nativeLendersNeverLoseETH() public view {
+        assertEq(address(ethVault).balance, 40 ether, "the free vault has exactly its ETH");
+        assertGe(address(bancorVault).balance, 25 ether, "the vault that charges has its ETH, and its fees");
+        assertEq(infinityAdapter.balance, 0);
+        assertEq(bancorAdapter.balance, 0);
+    }
+
     /// Every USDC in existence is at an address we know. None has leaked to an
     /// attacker or anywhere unexpected.
     function invariant_noFundsLeakAnywhere() public view {
@@ -392,6 +434,7 @@ contract InvariantsTest is Protocols {
         assertGt(handler.loansOk(), 4, "honest loans");
         assertGt(handler.scriptedOk(), 8, "loans with abuse attempts");
         assertGt(handler.severalOk(), 6, "loans of several tokens at once");
+        assertGt(address(bancorVault).balance, 25 ether, "native ETH was borrowed straight from its lenders");
         // The handler asks for up to 10% more than there is, on purpose.
         // That is the only reason an honest loan may fail.
         assertEq(

@@ -22,11 +22,14 @@ interface IBancorSettings {
 /// lender = the BancorNetwork contract this adapter was deployed for.
 /// param  = unused (0).
 ///
-/// ERC-20 only: the ETH Bancor holds is not borrowed through here.
+/// Native ETH: Bancor holds real ETH, under the address 0xEeee...EEeE. Add the
+/// network as a source of address(0) and that ETH is lent as it is.
 contract BancorV3Adapter is BaseAdapter {
     using SafeToken for address;
 
     uint256 private constant PPM = 1_000_000;
+    /// How Bancor names native ETH.
+    address private constant BANCOR_NATIVE = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
 
     address public immutable network;
     address public immutable vault;
@@ -43,7 +46,7 @@ contract BancorV3Adapter is BaseAdapter {
 
     function prepare(address lender, address token, uint96) external view returns (uint96) {
         if (lender != network) revert BadSource(lender, "not this adapter's Bancor network");
-        try IBancorSettings(settings).flashLoanFeePPM(token) returns (uint32) {}
+        try IBancorSettings(settings).flashLoanFeePPM(_id(token)) returns (uint32) {}
         catch {
             revert BadSource(settings, "not Bancor's network settings");
         }
@@ -54,24 +57,32 @@ contract BancorV3Adapter is BaseAdapter {
     /// network refuses those (its own BNT is always allowed, and reports as
     /// not whitelisted, so the loan itself is the check for it).
     function liquidity(address, address token, uint96) external view returns (uint256 available, uint256 rate) {
-        available = token.balanceOf(vault);
-        rate = uint256(IBancorSettings(settings).flashLoanFeePPM(token)) * 1e12;
+        available = _held(token, vault);
+        rate = uint256(IBancorSettings(settings).flashLoanFeePPM(_id(token))) * 1e12;
     }
 
     /// fee = floor(amount * fee / 1e6) — Bancor rounds down.
     function feeOn(address, address token, uint96, uint256 amount) external view returns (uint256) {
-        return (amount * IBancorSettings(settings).flashLoanFeePPM(token)) / PPM;
+        return (amount * IBancorSettings(settings).flashLoanFeePPM(_id(token))) / PPM;
     }
 
     function _borrow(address lender, address token, uint96, uint256 amount, bytes memory data) internal override {
         // the network pays, and calls back, whoever is named as recipient
-        IBancorNetwork(lender).flashLoan(token, amount, address(this), data);
+        IBancorNetwork(lender).flashLoan(_id(token), amount, address(this), data);
     }
 
     function onFlashLoan(address, address, uint256, uint256 charged, bytes calldata data) external {
         (address token, uint256 amount, uint256 fee, bytes memory ctx) = _begin(data);
         if (charged > fee) revert FeeTooHigh(charged, fee);
-        token.safeTransfer(core, amount);
+        _send(token, core, amount);
         _handoff(msg.sender, ctx); // the aggregator repays the network directly
     }
+
+    /// address(0), the aggregator's name for native ETH, is 0xEeee...EEeE here.
+    function _id(address token) private pure returns (address) {
+        return token == address(0) ? BANCOR_NATIVE : token;
+    }
+
+    /// Bancor's vault pays a native loan to this contract.
+    receive() external payable {}
 }

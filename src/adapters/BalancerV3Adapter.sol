@@ -23,6 +23,7 @@ contract BalancerV3Adapter is BaseAdapter {
 
     function prepare(address vault, address token, uint96) external view returns (uint96) {
         _requireContract(vault);
+        _requireToken(vault, token);
         try IBalancerV3Vault(vault).getReservesOf(token) returns (uint256) {}
         catch {
             revert BadSource(vault, "not a Balancer V3 vault");

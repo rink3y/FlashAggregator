@@ -36,6 +36,7 @@ abstract contract BaseAdapter is IFlashAdapter {
     error UnexpectedCallback(address caller);
     error BadSource(address lender, string reason);
     error FeeTooHigh(uint256 charged, uint256 planned);
+    error NativeTransferFailed();
 
     constructor(address core_) {
         if (core_.code.length == 0) revert NotCore();
@@ -71,13 +72,35 @@ abstract contract BaseAdapter is IFlashAdapter {
         IFlashCore(core).onLoan(repayTo, ctx);
     }
 
+    /// Sends `amount` of `token`, or of native ETH when token is address(0).
+    /// Only adapters whose lender holds native ETH itself ever see address(0).
+    function _send(address token, address to, uint256 amount) internal {
+        if (token == address(0)) {
+            (bool ok,) = payable(to).call{value: amount}("");
+            if (!ok) revert NativeTransferFailed();
+        } else {
+            token.safeTransfer(to, amount);
+        }
+    }
+
+    /// What `who` holds of `token`, or of native ETH when token is address(0).
+    function _held(address token, address who) internal view returns (uint256) {
+        return token == address(0) ? who.balance : token.balanceOf(who);
+    }
+
+    /// For the adapters whose lender holds tokens only.
+    function _requireToken(address lender, address token) internal pure {
+        if (token == address(0)) revert BadSource(lender, "this lender does not lend native ETH");
+    }
+
     function _requireContract(address lender) internal view {
         if (lender.code.length == 0) revert BadSource(lender, "no contract at address");
     }
 
-    /// Recover tokens sent here by mistake. Only the aggregator's owner.
+    /// Recover tokens (or native ETH, token = address(0)) that ended up here.
+    /// Only the aggregator's owner.
     function rescue(address token, address to, uint256 amount) external {
         if (msg.sender != IFlashCore(core).owner()) revert NotCoreOwner();
-        token.safeTransfer(to, amount);
+        _send(token, to, amount);
     }
 }
