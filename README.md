@@ -211,6 +211,13 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
   "wrappedNative": { "WETH": "0x4200000000000000000000000000000000000006" },
   "tokens": { "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
   "adapters": {
+    "UniswapV2": {
+      "contract": "UniswapV2Adapter",
+      "sources": [
+        { "name": "a pair that charges 0.30%", "lender": "0x<PAIR>", "tokens": ["USDC", "WETH"] },
+        { "name": "a pair that charges 0.25%", "lender": "0x<OTHER_PAIR>", "tokens": ["USDC", "WETH"], "param": 2500 }
+      ]
+    },
     "UniswapV4": {
       "contract": "UniswapV4Adapter",
       "sources": [
@@ -239,6 +246,15 @@ chain's tokens and, under each adapter, the lenders that adapter serves:
 | `tokens` (in a source) | the tokens this lender lends, by symbol. `NATIVE` registers it for the chain's coin |
 | `param` | the `param` column of [Supported lenders](#supported-lenders), usually a fee in ppm. 0 when left out |
 | `name` | for whoever reads the file. The script ignores it |
+
+Pools of one adapter can charge different fees, and `param` is where each pool gets its own. For a
+Uniswap V2 fork it is the swap fee in ppm: `3000` for 0.30%, `2500` for 0.25%. A pool with no
+`param` gets the adapter's default, which is 0.30% for `UniswapV2Adapter`. Set it too low and loans
+from that pool revert. Set it too high and the loan overpays the pool. Uniswap V3, Solidly and
+Algebra pools need no `param`, because their adapters read the fee from the chain on every loan.
+
+The script only adds, so changing `param` on a pool that is already registered has no effect. Call
+`removeSource(token, lender)` first and run the script again.
 
 One command deploys a chain:
 
