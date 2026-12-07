@@ -8,6 +8,9 @@ import {BaseAdapter} from "../../src/adapters/BaseAdapter.sol";
 import {MainnetBase, IERC20Min} from "./MainnetBase.sol";
 import {ScriptedStrategy} from "../mocks/Attackers.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 interface IAllowance {
     function allowance(address owner, address spender) external view returns (uint256);
@@ -150,14 +153,14 @@ contract MainnetAttacksTest is MainnetBase {
     function _loanFails(address token, uint256 amount, bytes memory script) internal returns (bytes memory err) {
         vm.prank(mallory);
         (bool ok, bytes memory ret) =
-            address(agg).call(abi.encodeCall(agg.borrow, (token, amount, address(evil), script)));
+            address(agg).call(One.borrowCall(token, amount, address(evil), script));
         assertFalse(ok, "the loan went through");
         return ret;
     }
 
     function _loanWorks(address token, uint256 amount, bytes memory script) internal {
         vm.prank(mallory);
-        agg.borrow(token, amount, address(evil), script);
+        agg.borrow1(token, amount, address(evil), script);
     }
 
     // =========================================================================
@@ -166,9 +169,9 @@ contract MainnetAttacksTest is MainnetBase {
 
     /// The bytes an adapter really passes through its lender for this loan.
     function _genuinePayload(address token, uint256 amount) internal view returns (bytes memory) {
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(token, amount);
         bytes memory ctx =
-            abi.encode(uint256(0), FlashAggregator.Loan(mallory, address(evil), token, amount, fee, legs, ""));
+            abi.encode(uint256(0), FlashAggregator.Loan(mallory, address(evil), One.a(token), One.u(amount), One.u(fee), legs, ""));
         return abi.encode(token, legs[0].amount, legs[0].fee, ctx);
     }
 
@@ -200,7 +203,7 @@ contract MainnetAttacksTest is MainnetBase {
         address[10] memory callers =
             [UNI2_USDC_WETH, BALANCER_V2, AAVE_V3, SPARK, MAKER_FLASH, address(evil), address(evil), address(evil), address(evil), address(evil)];
 
-        evil.execute(address(0), address(0), 0, 0, abi.encode(c));
+        evil.execute(address(0), One.a(address(0)), One.u(0), One.u(0), abi.encode(c));
         for (uint256 i; i < c.length; ++i) {
             assertFalse(evil.succeeded(i), "a forged callback went through");
             assertEq(
@@ -221,7 +224,7 @@ contract MainnetAttacksTest is MainnetBase {
         _addAll();
         uint256 amount = 1_000_000e6;
         address[] memory none = new address[](0);
-        (FlashAggregator.Leg[] memory legs,) = agg.planWith(USDC, amount, none);
+        (FlashAggregator.Leg[] memory legs,) = agg.planWith1(USDC, amount, none);
         // whichever free lender comes first, the payload is the genuine one for it
         bytes memory payload = _genuinePayload(USDC, amount);
         ScriptedStrategy.Call[] memory forged = _forgeries(payload);
@@ -481,7 +484,7 @@ contract MainnetAttacksTest is MainnetBase {
         VaultDrainer drainer = new VaultDrainer();
         uint256 inVault = IERC20Min(USDC).balanceOf(BALANCER_V2);
         uint256 amount = inVault / 2;
-        assertEq(agg.quote(USDC, amount), amount, "normally free: Balancer covers it");
+        assertEq(agg.quote1(USDC, amount), amount, "normally free: Balancer covers it");
         _fund(USDC, address(strat), 100_000e6);
         bytes memory repay = abi.encode(TestStrategy.Mode.Repay, address(0), bytes(""));
         address[] memory none = new address[](0);
@@ -492,12 +495,12 @@ contract MainnetAttacksTest is MainnetBase {
             USDC,
             inVault,
             address(agg),
-            abi.encodeCall(agg.borrowWith, (USDC, amount, address(strat), repay, 0, none))
+            abi.encodeCall(agg.borrowWith, (One.a(USDC), One.u(amount), address(strat), repay, One.u(0), none))
         );
         assertFalse(drainer.callOk());
         assertEq(
             drainer.callResult(),
-            abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, (amount * 500 + 999_999) / 1_000_000, 0)
+            abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, USDC, (amount * 500 + 999_999) / 1_000_000, 0)
         );
         assertEq(IERC20Min(USDC).balanceOf(address(strat)), 100_000e6);
 
@@ -505,7 +508,7 @@ contract MainnetAttacksTest is MainnetBase {
         //    the 0.05% pool instead. This is why strategies must check who
         //    started the loan (see GuardedStrategy and the README).
         drainer.drain(
-            BALANCER_V2, USDC, inVault, address(agg), abi.encodeCall(agg.borrow, (USDC, amount, address(strat), repay))
+            BALANCER_V2, USDC, inVault, address(agg), One.borrowCall(USDC, amount, address(strat), repay)
         );
         assertTrue(drainer.callOk());
         uint256 paid = 100_000e6 - IERC20Min(USDC).balanceOf(address(strat));
@@ -520,7 +523,7 @@ contract MainnetAttacksTest is MainnetBase {
             USDC,
             inVault - 1e6,
             address(agg),
-            abi.encodeCall(agg.borrow, (USDC, amount, address(strat), repay))
+            One.borrowCall(USDC, amount, address(strat), repay)
         );
         assertFalse(drainer.callOk());
         assertEq(IERC20Min(USDC).balanceOf(address(strat)), 100_000e6 - paid);
@@ -549,14 +552,14 @@ contract MainnetAttacksTest is MainnetBase {
         address[3] memory tokens = [USDT, WETH, address(0)];
         for (uint256 t; t < tokens.length; ++t) {
             uint256 amount = agg.available(tokens[t]);
-            uint256 fee = agg.quote(tokens[t], amount) - amount;
+            uint256 fee = agg.quote1(tokens[t], amount) - amount;
             _fund(tokens[t], address(strat), fee);
 
             vm.expectPartialRevert(FlashAggregator.StrategyDidNotRepay.selector);
-            agg.borrow(tokens[t], amount, address(strat), keep);
+            agg.borrow1(tokens[t], amount, address(strat), keep);
             vm.expectPartialRevert(FlashAggregator.StrategyDidNotRepay.selector);
-            agg.borrow(tokens[t], amount, address(strat), short);
-            agg.borrow(tokens[t], amount, address(strat), repay);
+            agg.borrow1(tokens[t], amount, address(strat), short);
+            agg.borrow1(tokens[t], amount, address(strat), repay);
         }
 
         assertEq(IERC20Min(USDT).balanceOf(address(agg)), 777e6);
@@ -598,23 +601,23 @@ contract MainnetAttacksTest is MainnetBase {
             for (uint256 k; k < tooMuch.length; ++k) {
                 uint256 amount = tooMuch[k] == 0 ? type(uint256).max : max + tooMuch[k];
                 bytes memory expected =
-                    abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, amount, max);
+                    abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, tokens[t], amount, max);
                 vm.expectRevert(expected);
-                agg.borrow(tokens[t], amount, address(strat), repay);
+                agg.borrow1(tokens[t], amount, address(strat), repay);
                 vm.expectRevert(expected);
-                agg.quote(tokens[t], amount);
+                agg.quote1(tokens[t], amount);
                 vm.expectRevert(expected);
-                agg.plan(tokens[t], amount);
+                agg.plan1(tokens[t], amount);
             }
             vm.expectRevert(FlashAggregator.ZeroAmount.selector);
-            agg.borrow(tokens[t], 0, address(strat), repay);
+            agg.borrow1(tokens[t], 0, address(strat), repay);
 
             // the whole book costs something, so a ceiling one below it refuses
-            uint256 fee = agg.quote(tokens[t], max) - max;
+            uint256 fee = agg.quote1(tokens[t], max) - max;
             assertGt(fee, 0);
             address[] memory none = new address[](0);
-            vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, fee, fee - 1));
-            agg.borrowWith(tokens[t], max, address(strat), repay, fee - 1, none);
+            vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, tokens[t], fee, fee - 1));
+            agg.borrowWith1(tokens[t], max, address(strat), repay, fee - 1, none);
         }
     }
 

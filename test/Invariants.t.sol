@@ -7,6 +7,7 @@ import {FlashAggregator} from "../src/FlashAggregator.sol";
 import {MockERC20, WETH9} from "./mocks/Tokens.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {ScriptedStrategy, ForceSend} from "./mocks/Attackers.sol";
+import {One} from "./mocks/One.sol";
 
 interface ISyncable {
     function sync() external;
@@ -37,6 +38,7 @@ contract Handler is Test {
     uint256 public loansOk;
     uint256 public loansFailed;
     uint256 public scriptedOk;
+    uint256 public severalOk; // loans of more than one token
     uint256 public abuseCallsThatSucceeded;
     mapping(bytes4 => uint256) public failedWith; // why loans failed, by error selector
 
@@ -101,7 +103,7 @@ contract Handler is Test {
         address token = _token(tokenSeed);
         address[] memory skip = _skip(skipSeed);
         uint256 max;
-        try agg.planWith(token, 1, skip) {} catch {
+        try agg.planWith(One.a(token), One.u(1), skip) {} catch {
             return;
         }
         max = agg.available(token);
@@ -109,8 +111,8 @@ contract Handler is Test {
         uint256 amount = bound(amountSeed, 1, max + max / 10); // sometimes more than there is
 
         uint256 fee;
-        try agg.planWith(token, amount, skip) returns (FlashAggregator.Leg[] memory, uint256 f) {
-            fee = f;
+        try agg.planWith(One.a(token), One.u(amount), skip) returns (FlashAggregator.Leg[] memory, uint256[] memory f) {
+            fee = f[0];
         } catch {}
         _fundFee(token, address(strat), fee);
 
@@ -120,8 +122,44 @@ contract Handler is Test {
         uint256 maxFee = maxFeeSeed % 3 == 0 ? fee / 2 : type(uint256).max;
         bytes memory data = abi.encode(mode, address(0), abi.encode(uint256(0), "x"));
 
-        try agg.borrowWith(token, amount, address(strat), data, maxFee, skip) {
+        try agg.borrowWith(One.a(token), One.u(amount), address(strat), data, One.u(maxFee), skip) {
             ++loansOk;
+        } catch (bytes memory err) {
+            ++loansFailed;
+            ++failedWith[bytes4(err)];
+        }
+    }
+
+    /// A loan of two to four tokens at once (USDC, both WETHs, native ETH), in
+    /// any order, through the same honest-or-not strategy.
+    function borrowSeveral(uint256 amountSeed, uint8 shape, uint8 modeSeed, uint256 skipSeed) external {
+        address[4] memory all = [address(usdc), weth1, weth2, address(0)];
+        uint256 n = 2 + shape % 3;
+        address[] memory tokens = new address[](n);
+        uint256[] memory amounts = new uint256[](n);
+        address[] memory skip = _skip(skipSeed);
+        for (uint256 i; i < n; ++i) {
+            tokens[i] = all[((shape >> 2) + i) % 4];
+            uint256 max = agg.available(tokens[i]);
+            if (max == 0) return;
+            // usually a part of what there is; sometimes more than there is
+            uint256 top = shape >= 224 ? max + max / 10 : max / 3 + 1;
+            amounts[i] = bound(uint256(keccak256(abi.encode(amountSeed, i))), 1, top);
+        }
+
+        uint256[] memory fees = new uint256[](n);
+        try agg.planWith(tokens, amounts, skip) returns (FlashAggregator.Leg[] memory, uint256[] memory f) {
+            fees = f;
+        } catch {}
+        for (uint256 i; i < n; ++i) _fundFee(tokens[i], address(strat), fees[i]);
+
+        uint256 m = modeSeed % 12;
+        TestStrategy.Mode mode = m < 8 ? TestStrategy.Mode.Repay : TestStrategy.Mode(m - 7);
+        bytes memory data = abi.encode(mode, address(0), abi.encode(uint256(0), "x"));
+
+        try agg.borrowWith(tokens, amounts, address(strat), data, new uint256[](0), skip) {
+            ++loansOk;
+            ++severalOk;
         } catch (bytes memory err) {
             ++loansFailed;
             ++failedWith[bytes4(err)];
@@ -136,7 +174,7 @@ contract Handler is Test {
         uint256 max = agg.available(token);
         if (max == 0) return;
         uint256 amount = bound(amountSeed, 1, max);
-        uint256 fee = agg.quote(token, amount) - amount;
+        uint256 fee = agg.quote(One.a(token), One.u(amount))[0] - amount;
         _fundFee(token, address(evil), fee);
 
         bytes memory payload = abi.encode(token, amount, fee, abi.encode(uint256(0), "ctx"));
@@ -165,7 +203,7 @@ contract Handler is Test {
         );
 
         uint256 before = evil.count();
-        try agg.borrow(token, amount, address(evil), abi.encode(c)) {
+        try agg.borrow(One.a(token), One.u(amount), address(evil), abi.encode(c)) {
             ++scriptedOk;
             // attempts 5..9 can never succeed; 0..4 only "succeed" as ordinary
             // calls to a lender that have nothing to do with us (a zero swap)
@@ -347,11 +385,13 @@ contract InvariantsTest is Protocols {
         for (uint256 i; i < 12; ++i) {
             handler.borrow(uint256(keccak256(abi.encode(i))), uint8(i), 0, 0, 1);
             handler.borrowAndAbuse(uint256(keccak256(abi.encode(i, i))), i * 7919 + 13);
+            handler.borrowSeveral(uint256(keccak256(abi.encode(i, "several"))), uint8(i * 5), 0, 0);
             handler.donate(uint8(i), 1000e6 + i, i % 2 == 0);
         }
         handler.forceEth(0.3 ether);
         assertGt(handler.loansOk(), 4, "honest loans");
         assertGt(handler.scriptedOk(), 8, "loans with abuse attempts");
+        assertGt(handler.severalOk(), 6, "loans of several tokens at once");
         // The handler asks for up to 10% more than there is, on purpose.
         // That is the only reason an honest loan may fail.
         assertEq(

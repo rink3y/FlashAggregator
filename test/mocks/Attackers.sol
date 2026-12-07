@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {MockERC20} from "./Tokens.sol";
+import {One, OneLoanStrategy} from "./One.sol";
 
 /// A strategy that does whatever its caller scripted: a list of calls, run in
 /// order while the loan is open. Repaying is just one of the calls, if the
@@ -23,7 +24,10 @@ contract ScriptedStrategy is IFlashStrategy {
 
     fallback() external payable {}
 
-    function execute(address, address, uint256, uint256, bytes calldata data) external payable {
+    function execute(address, address[] calldata, uint256[] calldata, uint256[] calldata, bytes calldata data)
+        external
+        payable
+    {
         Call[] memory calls = abi.decode(data, (Call[]));
         for (uint256 i; i < calls.length; ++i) {
             (bool ok, bytes memory ret) = calls[i].target.call{value: calls[i].value}(calls[i].data);
@@ -48,25 +52,23 @@ contract ScriptedStrategy is IFlashStrategy {
 }
 
 /// What the interface docs tell you to write: it only accepts loans it asked for.
-contract GuardedStrategy is IFlashStrategy {
+contract GuardedStrategy is OneLoanStrategy {
     address public immutable aggregator;
 
     constructor(address aggregator_) {
         aggregator = aggregator_;
     }
 
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata)
-        external
-        payable
+    function _execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata)
+        internal
+        override
     {
         require(msg.sender == aggregator && initiator == address(this), "not my loan");
         MockERC20(token).transfer(msg.sender, amount + fee);
     }
 
     function go(address token, uint256 amount) external {
-        (bool ok, bytes memory ret) = aggregator.call(
-            abi.encodeWithSignature("borrow(address,uint256,address,bytes)", token, amount, address(this), "")
-        );
+        (bool ok, bytes memory ret) = aggregator.call(One.borrowCall(token, amount, address(this), ""));
         if (!ok) {
             assembly {
                 revert(add(ret, 32), mload(ret))

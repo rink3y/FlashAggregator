@@ -10,6 +10,9 @@ import {SafeToken} from "../src/libraries/SafeToken.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {SilentPair, BrokenLender, RogueAdapter} from "./mocks/Lenders.sol";
 import {MockERC20} from "./mocks/Tokens.sol";
+import {One, OneLoanStrategy} from "./mocks/One.sol";
+
+using One for FlashAggregator;
 
 /// The aggregator against real Uniswap V2 pairs and V3 pools.
 contract FlashAggregatorTest is Base {
@@ -71,10 +74,10 @@ contract FlashAggregatorTest is Base {
         uint256 fee = _v3Fee(amount, 500);
         _fundStrategy(w1, fee);
 
-        assertEq(agg.quote(w1, amount), amount + fee, "quote");
+        assertEq(agg.quote1(w1, amount), amount + fee, "quote");
 
         vm.prank(alice);
-        agg.borrow(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(strat.lastInitiator(), alice, "initiator");
         assertEq(strat.lastToken(), w1);
@@ -95,7 +98,7 @@ contract FlashAggregatorTest is Base {
         uint256 a3 = 5 ether;
         uint256 amount = a0 + a1 + a2 + a3;
 
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(w1, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(w1, amount);
         assertEq(legs.length, 4);
         assertEq(legs[0].lender, pool005, "0.05% V3 first");
         assertEq(legs[1].lender, pool030, "0.30% V3 before 0.30% V2 (really 0.3009%)");
@@ -112,7 +115,7 @@ contract FlashAggregatorTest is Base {
         assertEq(totalFee, legs[0].fee + legs[1].fee + legs[2].fee + legs[3].fee);
 
         _fundStrategy(w1, totalFee);
-        agg.borrow(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(strat.balanceDuringLoan(), amount + totalFee, "whole amount in hand at once");
         assertEq(_bal(w1, pool005), held005 + legs[0].fee);
@@ -132,28 +135,28 @@ contract FlashAggregatorTest is Base {
     function test_borrow_everythingAvailable() public {
         address w1 = address(weth1);
         uint256 amount = agg.available(w1);
-        uint256 fee = agg.quote(w1, amount) - amount;
+        uint256 fee = agg.quote1(w1, amount) - amount;
         _fundStrategy(w1, fee);
-        agg.borrow(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(w1, amount, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(_bal(w1, address(strat)), 0);
     }
 
     function test_borrow_revertsWhenNotEnoughLiquidity() public {
         address w1 = address(weth1);
         uint256 max = agg.available(w1);
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, max + 1, max));
-        agg.borrow(w1, max + 1, address(strat), _data(TestStrategy.Mode.Repay));
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, max + 1, max));
-        agg.quote(w1, max + 1);
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, w1, max + 1, max));
+        agg.borrow1(w1, max + 1, address(strat), _data(TestStrategy.Mode.Repay));
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, w1, max + 1, max));
+        agg.quote1(w1, max + 1);
     }
 
     function test_borrow_rejectsBadInput() public {
         vm.expectRevert(FlashAggregator.ZeroAmount.selector);
-        agg.borrow(address(weth1), 0, address(strat), "");
+        agg.borrow1(address(weth1), 0, address(strat), "");
         vm.expectRevert(FlashAggregator.ZeroAddress.selector);
-        agg.borrow(address(weth1), 1, address(0), "");
+        agg.borrow1(address(weth1), 1, address(0), "");
         vm.expectRevert(abi.encodeWithSelector(FlashAggregator.UnknownToken.selector, address(this)));
-        agg.borrow(address(this), 1, address(strat), "");
+        agg.borrow1(address(this), 1, address(strat), "");
     }
 
     function test_borrow_worksWithUsdtStyleToken() public {
@@ -164,9 +167,9 @@ contract FlashAggregatorTest is Base {
         _addV3(t, pool);
 
         uint256 amount = _cap(held) + 100_000e6; // needs both
-        uint256 fee = agg.quote(t, amount) - amount;
+        uint256 fee = agg.quote1(t, amount) - amount;
         _fundStrategy(t, fee);
-        agg.borrow(t, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(t, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(_bal(t, address(strat)), 0);
         assertEq(_bal(t, address(agg)), 0);
@@ -184,10 +187,10 @@ contract FlashAggregatorTest is Base {
         bytes memory data = _data(TestStrategy.Mode.Repay);
         address[] memory none = new address[](0);
 
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, fee, fee - 1));
-        agg.borrowWith(w1, 1 ether, address(strat), data, fee - 1, none);
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, w1, fee, fee - 1));
+        agg.borrowWith1(w1, 1 ether, address(strat), data, fee - 1, none);
 
-        agg.borrowWith(w1, 1 ether, address(strat), data, fee, none);
+        agg.borrowWith1(w1, 1 ether, address(strat), data, fee, none);
         assertEq(_bal(w1, address(strat)), 0);
     }
 
@@ -195,14 +198,14 @@ contract FlashAggregatorTest is Base {
     /// the transaction runs, and the same call would quietly cost six times more.
     function test_borrowWith_maxFeeCatchesAFeeThatMovedSinceTheQuote() public {
         address w1 = address(weth1);
-        uint256 quoted = agg.quote(w1, 1 ether) - 1 ether; // 0.05% pool
+        uint256 quoted = agg.quote1(w1, 1 ether) - 1 ether; // 0.05% pool
         _fundStrategy(w1, 1 ether);
 
         vm.etch(pool005, address(new BrokenLender()).code); // cheapest pool disappears
 
         uint256 now_ = _v3Fee(1 ether, 3000);
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, now_, quoted));
-        agg.borrowWith(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay), quoted, new address[](0));
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, w1, now_, quoted));
+        agg.borrowWith1(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay), quoted, new address[](0));
     }
 
     function test_borrowWith_skipsTheListedLenders() public {
@@ -211,14 +214,14 @@ contract FlashAggregatorTest is Base {
         skip[0] = pool005; // the two cheapest
         skip[1] = pool030;
 
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.planWith(w1, 120 ether, skip);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.planWith1(w1, 120 ether, skip);
         assertEq(legs.length, 2);
         assertEq(legs[0].lender, pairBig);
         assertEq(legs[1].lender, pairSmall);
         assertEq(totalFee, _v2Fee(99.9 ether) + _v2Fee(20.1 ether));
 
         _fundStrategy(w1, totalFee);
-        agg.borrowWith(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), totalFee, skip);
+        agg.borrowWith1(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), totalFee, skip);
 
         assertEq(_bal(w1, pool005), held005, "skipped lender untouched");
         assertEq(_bal(w1, pool030), held030, "skipped lender untouched");
@@ -234,7 +237,7 @@ contract FlashAggregatorTest is Base {
         // The strategy pokes pairBig with a zero-output swap. A locked pair
         // answers "LOCKED"; an unlocked one gets as far as checking the amounts.
         bytes memory swap = abi.encodeWithSelector(IV2PairLike.swap.selector, 0, 0, address(strat), "");
-        agg.borrowWith(
+        agg.borrowWith1(
             w1, 80 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, pairBig, swap), type(uint256).max, skip
         );
         assertEq(
@@ -248,9 +251,9 @@ contract FlashAggregatorTest is Base {
         skip[0] = pairBig;
         uint256 max = agg.available(w1);
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, max, max - 99.9 ether)
+            abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, w1, max, max - 99.9 ether)
         );
-        agg.planWith(w1, max, skip);
+        agg.planWith1(w1, max, skip);
     }
 
     function test_quoteWith_matchesWhatBorrowWithCharges() public {
@@ -259,13 +262,13 @@ contract FlashAggregatorTest is Base {
         skip[0] = pool005;
         skip[1] = pool030;
 
-        (, uint256 planned) = agg.planWith(w1, 120 ether, skip);
-        uint256 repay = agg.quoteWith(w1, 120 ether, skip);
+        (, uint256 planned) = agg.planWith1(w1, 120 ether, skip);
+        uint256 repay = agg.quoteWith1(w1, 120 ether, skip);
         assertEq(repay, 120 ether + planned);
-        assertGt(repay, agg.quote(w1, 120 ether), "the skipped lenders were the cheap ones");
+        assertGt(repay, agg.quote1(w1, 120 ether), "the skipped lenders were the cheap ones");
 
         _fundStrategy(w1, planned);
-        agg.borrowWith(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), repay - 120 ether, skip);
+        agg.borrowWith1(w1, 120 ether, address(strat), _data(TestStrategy.Mode.Repay), repay - 120 ether, skip);
         assertEq(_bal(w1, address(strat)), 0, "the strategy paid exactly the quoted fee");
     }
 
@@ -279,17 +282,17 @@ contract FlashAggregatorTest is Base {
         assertEq(left, all - 99.9 ether);
 
         // Exactly that much can be borrowed with the same list, and not one wei more.
-        agg.quoteWith(w1, left, skip);
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, left + 1, left));
-        agg.quoteWith(w1, left + 1, skip);
+        agg.quoteWith1(w1, left, skip);
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, w1, left + 1, left));
+        agg.quoteWith1(w1, left + 1, skip);
     }
 
     function test_withHelpers_anEmptyListChangesNothing() public view {
         address w1 = address(weth1);
         address[] memory none = new address[](0);
-        assertEq(agg.quoteWith(w1, 120 ether, none), agg.quote(w1, 120 ether));
+        assertEq(agg.quoteWith1(w1, 120 ether, none), agg.quote1(w1, 120 ether));
         assertEq(agg.availableWith(w1, none), agg.available(w1));
-        assertEq(agg.quoteWith(address(0), 120 ether, none), agg.quote(address(0), 120 ether));
+        assertEq(agg.quoteWith1(address(0), 120 ether, none), agg.quote1(address(0), 120 ether));
         assertEq(agg.availableWith(address(0), none), agg.available(address(0)));
     }
 
@@ -298,14 +301,14 @@ contract FlashAggregatorTest is Base {
         address[] memory skip = new address[](2);
         skip[0] = address(0xdead);
         skip[1] = address(0);
-        assertEq(agg.quoteWith(w1, 120 ether, skip), agg.quote(w1, 120 ether));
+        assertEq(agg.quoteWith1(w1, 120 ether, skip), agg.quote1(w1, 120 ether));
         assertEq(agg.availableWith(w1, skip), agg.available(w1));
     }
 
     function test_withHelpers_rejectUnknownTokens() public {
         address[] memory none = new address[](0);
         vm.expectRevert();
-        agg.quoteWith(address(0xbeef), 1 ether, none);
+        agg.quoteWith1(address(0xbeef), 1 ether, none);
         vm.expectRevert();
         agg.availableWith(address(0xbeef), none);
     }
@@ -333,7 +336,7 @@ contract FlashAggregatorTest is Base {
         uint256 a4 = 10 ether; // pairW2 (60 > 40)
         uint256 amount = a0 + a1 + a2 + a3 + a4;
 
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(address(0), amount);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(address(0), amount);
         assertEq(legs.length, 5);
         assertEq(legs[0].lender, pool001w2);
         assertEq(legs[1].lender, pool005);
@@ -342,11 +345,11 @@ contract FlashAggregatorTest is Base {
         assertEq(legs[4].lender, pairW2);
         assertEq(legs[4].token, address(weth2));
         assertEq(totalFee, _v3Fee(a0, 100) + _v3Fee(a1, 500) + _v3Fee(a2, 3000) + _v2Fee(a3) + _v2Fee(a4));
-        assertEq(agg.quote(address(0), amount), amount + totalFee);
+        assertEq(agg.quote1(address(0), amount), amount + totalFee);
 
         _fundStrategy(address(0), totalFee);
         vm.prank(alice);
-        agg.borrow(address(0), amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(0), amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(strat.lastToken(), address(0));
         assertEq(strat.lastValue(), amount, "strategy received native ETH");
@@ -380,7 +383,7 @@ contract FlashAggregatorTest is Base {
         _addV2(address(weth2), both);
 
         uint256 amount = agg.available(address(0));
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(address(0), amount);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(address(0), amount);
         uint256 seen;
         for (uint256 i; i < legs.length; ++i) {
             if (legs[i].lender == both) ++seen;
@@ -388,24 +391,24 @@ contract FlashAggregatorTest is Base {
         assertEq(seen, 1, "used exactly once");
 
         _fundStrategy(address(0), totalFee);
-        agg.borrow(address(0), amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(0), amount, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(address(strat).balance, 0);
     }
 
     function test_native_revertsWithoutWrappedNativeToken() public {
         FlashAggregator empty = new FlashAggregator(owner);
         vm.expectRevert(FlashAggregator.NoWrappedNative.selector);
-        empty.borrow(address(0), 1, address(strat), "");
+        empty.borrow1(address(0), 1, address(strat), "");
     }
 
     function test_native_strategyMustRepayInFull() public {
-        uint256 fee = agg.quote(address(0), 1 ether) - 1 ether;
+        uint256 fee = agg.quote1(address(0), 1 ether) - 1 ether;
         _fundStrategy(address(0), fee);
         vm.deal(address(agg), 5 ether); // stray ETH must not cover for the strategy
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 6 ether + fee - 1, 6 ether + fee)
+            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, address(0), 6 ether + fee - 1, 6 ether + fee)
         );
-        agg.borrow(address(0), 1 ether, address(strat), _data(TestStrategy.Mode.Short));
+        agg.borrow1(address(0), 1 ether, address(strat), _data(TestStrategy.Mode.Short));
     }
 
     // =========================================================================
@@ -418,16 +421,16 @@ contract FlashAggregatorTest is Base {
         _fundStrategy(w1, fee);
         // measured with the borrowed 1 WETH still counted in
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 1 ether + fee - 1, 1 ether + fee)
+            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, w1, 1 ether + fee - 1, 1 ether + fee)
         );
-        agg.borrow(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Short));
+        agg.borrow1(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Short));
     }
 
     function test_strategy_keepingTheMoneyReverts() public {
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 0, 1 ether + _v3Fee(1 ether, 500))
+            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, address(weth1), 0, 1 ether + _v3Fee(1 ether, 500))
         );
-        agg.borrow(address(weth1), 1 ether, address(strat), _data(TestStrategy.Mode.Keep));
+        agg.borrow1(address(weth1), 1 ether, address(strat), _data(TestStrategy.Mode.Keep));
     }
 
     function test_strategy_cannotSpendFundsLeftInAggregator() public {
@@ -437,23 +440,23 @@ contract FlashAggregatorTest is Base {
         _fundStrategy(w1, fee);
 
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 11 ether + fee - 1, 11 ether + fee)
+            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, w1, 11 ether + fee - 1, 11 ether + fee)
         );
-        agg.borrow(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Short));
+        agg.borrow1(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Short));
 
-        agg.borrow(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(_bal(w1, address(agg)), 10 ether, "stray funds untouched by an honest loan");
     }
 
     function test_strategy_cannotReenterBorrow() public {
         vm.expectRevert(FlashAggregator.Busy.selector);
-        agg.borrow(address(weth1), 1 ether, address(strat), _data(TestStrategy.Mode.Reenter));
+        agg.borrow1(address(weth1), 1 ether, address(strat), _data(TestStrategy.Mode.Reenter));
     }
 
     function test_strategy_cannotFakeALenderCallback() public {
         bytes memory forged = abi.encode(uint256(0), "anything");
         vm.expectRevert(FlashAggregator.NoActiveLoan.selector);
-        agg.borrow(
+        agg.borrow1(
             address(weth1), 1 ether, address(strat), abi.encode(TestStrategy.Mode.FakeCallback, address(0), forged)
         );
     }
@@ -464,7 +467,7 @@ contract FlashAggregatorTest is Base {
         bytes memory forged = abi.encodeWithSelector(
             UniswapV2Adapter.uniswapV2Call.selector, address(v2), 1 ether, 0, abi.encode(w1, 1 ether, 0, bytes(""))
         );
-        agg.borrow(w1, 130 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, address(v2), forged));
+        agg.borrow1(w1, 130 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, address(v2), forged));
         assertEq(
             strat.probeRevert(), abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(strat))
         );
@@ -476,7 +479,7 @@ contract FlashAggregatorTest is Base {
         _fundStrategy(w1, 1 ether);
         bytes memory swap = abi.encodeWithSelector(IV2PairLike.swap.selector, 1, 0, address(strat), "");
         // 130 WETH needs the V3 pools and pairBig
-        agg.borrow(w1, 130 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, pairBig, swap));
+        agg.borrow1(w1, 130 ether, address(strat), abi.encode(TestStrategy.Mode.Probe, pairBig, swap));
         assertEq(strat.probeRevert(), abi.encodeWithSignature("Error(string)", "UniswapV2: LOCKED"));
     }
 
@@ -525,7 +528,7 @@ contract FlashAggregatorTest is Base {
 
         uint256 fee = _v2Fee(250_000e6);
         _fundStrategy(address(usdc), fee);
-        agg.borrow(address(usdc), 250_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdc), 250_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(_bal(address(usdc), pair), 1_000_000e6 + fee);
         assertEq(_bal(address(usdc), address(strat)), 0);
     }
@@ -542,7 +545,7 @@ contract FlashAggregatorTest is Base {
 
         uint256 fee = _v3Fee(250_000e6, 500);
         _fundStrategy(address(usdc), fee);
-        agg.borrow(address(usdc), 250_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdc), 250_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(_bal(address(usdc), pool), held + fee);
         assertEq(_bal(address(usdc), address(strat)), 0);
     }
@@ -554,7 +557,7 @@ contract FlashAggregatorTest is Base {
         _addV2(address(usdc), address(silent));
 
         vm.expectRevert(abi.encodeWithSelector(FlashAggregator.LenderDidNotCallBack.selector, address(silent)));
-        agg.borrow(address(usdc), 100e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdc), 100e6, address(strat), _data(TestStrategy.Mode.Repay));
     }
 
     function test_brokenSourceIsSkippedNotFatal() public {
@@ -564,9 +567,9 @@ contract FlashAggregatorTest is Base {
 
         assertEq(agg.available(w1), before - _cap(held005));
         uint256 fee = _v3Fee(1 ether, 3000); // next cheapest takes over
-        assertEq(agg.quote(w1, 1 ether), 1 ether + fee);
+        assertEq(agg.quote1(w1, 1 ether), 1 ether + fee);
         _fundStrategy(w1, fee);
-        agg.borrow(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(w1, 1 ether, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(_bal(w1, pool030), held030 + fee);
     }
 
@@ -581,7 +584,7 @@ contract FlashAggregatorTest is Base {
         vm.expectRevert(
             abi.encodeWithSelector(FlashAggregator.BalanceDecreased.selector, address(usdc), 4_000e6, 10_000e6)
         );
-        agg.borrow(address(usdc), 6_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdc), 6_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(address(agg)), 10_000e6);
     }
 
@@ -613,7 +616,7 @@ contract FlashAggregatorTest is Base {
         address token = native ? address(0) : (second ? address(weth2) : address(weth1));
         amount = bound(amount, 1, agg.available(token));
 
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(token, amount);
         uint256[] memory before = new uint256[](legs.length);
         uint256 sum;
         for (uint256 i; i < legs.length; ++i) {
@@ -621,10 +624,10 @@ contract FlashAggregatorTest is Base {
             sum += legs[i].amount;
         }
         assertEq(sum, amount, "legs add up to the amount");
-        assertEq(agg.quote(token, amount), amount + totalFee);
+        assertEq(agg.quote1(token, amount), amount + totalFee);
 
         _fundStrategy(token, totalFee);
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         for (uint256 i; i < legs.length; ++i) {
             assertEq(_bal(legs[i].token, legs[i].lender), before[i] + legs[i].fee, "lender made whole + fee");

@@ -7,6 +7,9 @@ import {BaseAdapter} from "../src/adapters/BaseAdapter.sol";
 import {UniswapV2Adapter} from "../src/adapters/UniswapV2Adapter.sol";
 import {MockERC20} from "./mocks/Tokens.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
+import {One, OneLoanStrategy} from "./mocks/One.sol";
+
+using One for FlashAggregator;
 
 /// Everything the owner can do, and that nobody else can.
 contract AdminTest is Base {
@@ -176,7 +179,7 @@ contract AdminTest is Base {
         assertEq(agg.sourceCount(address(usdc)), 0);
         assertEq(agg.tokens().length, 3);
         vm.expectRevert(abi.encodeWithSelector(FlashAggregator.UnknownToken.selector, address(usdc)));
-        agg.borrow(address(usdc), 1, address(strat), "");
+        agg.borrow1(address(usdc), 1, address(strat), "");
 
         // re-adding starts clean, and the old lenders can be registered again
         vm.prank(owner);
@@ -244,7 +247,7 @@ contract AdminTest is Base {
         agg.acceptOwnership();
 
         bytes memory call = abi.encodeWithSelector(agg.removeSource.selector, address(usdc), pairA);
-        agg.borrow(address(usdc), 1000e6, address(strat), abi.encode(TestStrategy.Mode.Probe, address(agg), call));
+        agg.borrow1(address(usdc), 1000e6, address(strat), abi.encode(TestStrategy.Mode.Probe, address(agg), call));
         assertEq(strat.probeRevert(), abi.encodeWithSelector(FlashAggregator.Busy.selector));
     }
 }

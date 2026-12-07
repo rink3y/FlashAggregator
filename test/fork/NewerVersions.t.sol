@@ -9,6 +9,9 @@ import {BancorV3Adapter} from "../../src/adapters/BancorV3Adapter.sol";
 import {EulerV2Adapter} from "../../src/adapters/EulerV2Adapter.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
 import {ForkHarness, IERC20Bal} from "./ForkHarness.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 /// The newer versions and remaining variants of the supported protocols, each
 /// against the live contracts on the chain where it runs:
@@ -31,7 +34,7 @@ contract NewerVersionsForkTest is ForkHarness {
     /// Everything registered for `token`, in one loan.
     function _wholeBook(string memory name, address token) internal {
         uint256 max = agg.available(token);
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(token, max);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(token, max);
         console.log(name, "legs", legs.length);
         console.log("   amount / fee", max, totalFee);
         uint256 g = gasleft();
@@ -340,7 +343,7 @@ contract NewerVersionsForkTest is ForkHarness {
         address other = 0xB93d4928f39fBcd6C89a7DFbF0A867E6344561bE;
         _add(USDC, euler, EULER_USDC_VAULT, 0);
         _add(USDC, euler, other, 0);
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(USDC, agg.available(USDC));
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(USDC, agg.available(USDC));
         assertEq(legs.length, 2);
         assertEq(fee, 0);
         _loan(USDC, agg.available(USDC));

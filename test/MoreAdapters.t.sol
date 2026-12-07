@@ -12,6 +12,9 @@ import {BancorV3Adapter} from "../src/adapters/BancorV3Adapter.sol";
 import {MockERC20} from "./mocks/Tokens.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {ScriptedStrategy} from "./mocks/Attackers.sol";
+import {One, OneLoanStrategy} from "./mocks/One.sol";
+
+using One for FlashAggregator;
 import {
     MockSolidlyFactory,
     MockSolidlyFactoryV1,
@@ -73,9 +76,9 @@ contract MoreAdaptersTest is Base {
     }
 
     function _loan(uint256 amount) internal returns (uint256 fee) {
-        fee = agg.quote(token, amount) - amount;
+        fee = agg.quote1(token, amount) - amount;
         _fundStrategy(token, fee);
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(address(strat)), 0, "strategy paid exactly the fee");
         assertEq(usdc.balanceOf(address(agg)), 0, "aggregator keeps nothing");
     }
@@ -94,7 +97,7 @@ contract MoreAdaptersTest is Base {
         assertEq(agg.available(token), 999_000e6 + 1_998_000e6);
 
         // the stable pool is cheaper (0.05% against 0.30%), so it goes first
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(token, 2_500_000e6);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(token, 2_500_000e6);
         assertEq(legs.length, 2);
         assertEq(legs[0].lender, address(stable));
         assertEq(legs[0].fee, (uint256(1_998_000e6) * 10_000 + 9994) / 9995 - 1_998_000e6);
@@ -115,10 +118,10 @@ contract MoreAdaptersTest is Base {
     function test_solidly_followsTheFactorysFee() public {
         MockSolidlyPool pool = _solidlyPool(false, 1_000_000e6);
         _add(address(solidly), address(pool), 0);
-        assertEq(agg.quote(token, 9970e6), 9970e6 + 30e6);
+        assertEq(agg.quote1(token, 9970e6), 9970e6 + 30e6);
 
         factory.setCustomFee(address(pool), 100); // 1%
-        assertEq(agg.quote(token, 9900e6), 9900e6 + 100e6);
+        assertEq(agg.quote1(token, 9900e6), 9900e6 + 100e6);
         assertEq(_loan(9900e6), 100e6);
 
         factory.setCustomFee(address(pool), 1); // 0.01%
@@ -203,7 +206,7 @@ contract MoreAdaptersTest is Base {
         _add(address(algebra), address(pool), 100); // but this pool charges its swap fee
         _fundStrategy(token, 300e6);
         vm.expectRevert(abi.encodeWithSelector(BaseAdapter.FeeTooHigh.selector, 300e6, 10e6));
-        agg.borrow(token, 100_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, 100_000e6, address(strat), _data(TestStrategy.Mode.Repay));
     }
 
     function test_algebra_noLiquidityInRangeLendsNothing() public {
@@ -258,7 +261,7 @@ contract MoreAdaptersTest is Base {
         vm.prank(owner);
         agg.addSource(address(usdt), address(infinity), address(vault), 0);
         for (uint256 i; i < 2; ++i) {
-            agg.borrow(address(usdt), 400_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+            agg.borrow1(address(usdt), 400_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         }
         assertEq(usdt.balanceOf(address(vault)), 1_000_000e6);
     }
@@ -294,7 +297,7 @@ contract MoreAdaptersTest is Base {
         _add(address(v3), address(pool), 500);
         _fundStrategy(token, 2000e6);
         vm.expectRevert(abi.encodeWithSelector(BaseAdapter.FeeTooHigh.selector, 2000e6, 50e6));
-        agg.borrow(token, 100_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, 100_000e6, address(strat), _data(TestStrategy.Mode.Repay));
     }
 
     /// Algebra Integral: recognised by its fee(), charged its flat 0.01%
@@ -349,7 +352,7 @@ contract MoreAdaptersTest is Base {
         assertEq(_loan(1), 0);
         assertEq(usdc.balanceOf(address(vault)), 3_000_000e6);
         assertEq(usdc.balanceOf(address(euler)), 0);
-        agg.borrow(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdt.balanceOf(address(usdtVault)), 1_000_000e6);
 
         // flash loans switched off by the vault's governor
@@ -394,7 +397,7 @@ contract MoreAdaptersTest is Base {
         assertEq(usdc.balanceOf(address(vault)), 2_000_000e6 + 900 + 900e6, "everything is back in the vault");
         assertEq(usdc.balanceOf(address(network)), 0);
         assertEq(usdc.balanceOf(address(bancor)), 0);
-        agg.borrow(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(usdt), 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdt.balanceOf(address(vault)), 1_000_000e6);
 
         vm.expectRevert(
@@ -426,7 +429,7 @@ contract MoreAdaptersTest is Base {
         _addV2(token, pair); // 0.30%
 
         uint256 amount = agg.available(token);
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(token, amount);
         assertEq(legs.length, 4);
         assertEq(legs[0].lender, address(vault));
         assertEq(legs[1].lender, address(aPool));
@@ -451,9 +454,11 @@ contract MoreAdaptersTest is Base {
         _add(address(algebra), address(aPool), 0);
         _add(address(solidly), address(sPool), 0);
 
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(token, 1000e6);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(token, 1000e6);
         bytes memory ctx = abi.encode(
-            uint256(0), FlashAggregator.Loan(address(this), address(strat), token, 1000e6, fee, legs, bytes(""))
+            uint256(0), FlashAggregator.Loan(
+                address(this), address(strat), One.a(token), One.u(1000e6), One.u(fee), legs, bytes("")
+            )
         );
         bytes memory payload = abi.encode(token, uint256(1000e6), uint256(0), ctx);
         bytes memory rejected = abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this));
@@ -484,10 +489,10 @@ contract MoreAdaptersTest is Base {
         c[4] = ScriptedStrategy.Call(token, 0, abi.encodeWithSignature("transfer(address,uint256)", address(agg), 1000e6), true);
         // taking extra from the open vault succeeds as a call, and sinks the loan
         vm.expectRevert(MockInfinityVault.CurrencyNotSettled.selector);
-        agg.borrow(token, 1000e6, address(evil), abi.encode(c));
+        agg.borrow1(token, 1000e6, address(evil), abi.encode(c));
 
         c[3] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.onLoan, (address(evil), ctx)), false);
-        agg.borrow(token, 1000e6, address(evil), abi.encode(c));
+        agg.borrow1(token, 1000e6, address(evil), abi.encode(c));
         for (uint256 i; i < 4; ++i) {
             assertFalse(evil.succeeded(i), "a forged call went through during a loan");
         }

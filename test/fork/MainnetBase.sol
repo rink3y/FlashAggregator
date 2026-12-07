@@ -14,6 +14,9 @@ import {AaveV3Adapter} from "../../src/adapters/AaveV3Adapter.sol";
 import {ERC3156Adapter} from "../../src/adapters/ERC3156Adapter.sol";
 import {MorphoAdapter} from "../../src/adapters/MorphoAdapter.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 interface IERC20Min {
     function balanceOf(address) external view returns (uint256);
@@ -146,12 +149,12 @@ abstract contract MainnetBase is Test {
     /// One loan of `amount`, with the strategy holding exactly the fee
     /// beforehand, and the books checked afterwards.
     function _loan(address token, uint256 amount) internal returns (uint256 fee) {
-        fee = agg.quote(token, amount) - amount;
+        fee = agg.quote1(token, amount) - amount;
         _fund(token, address(strat), fee);
         uint256 stratBefore = _bal(token, address(strat));
 
         vm.prank(alice);
-        agg.borrow(token, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
+        agg.borrow1(token, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
 
         assertEq(strat.balanceDuringLoan(), stratBefore + amount, "strategy held the whole loan");
         assertEq(_bal(token, address(strat)), stratBefore - fee, "strategy paid exactly the quoted fee");

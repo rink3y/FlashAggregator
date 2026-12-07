@@ -8,6 +8,9 @@ import {BaseAdapter} from "../../src/adapters/BaseAdapter.sol";
 import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {MainnetBase, IERC20Min} from "./MainnetBase.sol";
 import {ProbeStrategy} from "./ForkHarness.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 interface IPair {
     function getReserves() external view returns (uint112, uint112, uint32);
@@ -18,7 +21,7 @@ interface IPair {
 /// A strategy that really trades: it sells the whole loan on a Uniswap V2
 /// style pair and buys it back, then repays. It loses the two swap fees, which
 /// it covers from its own pocket.
-contract RoundTripStrategy is IFlashStrategy {
+contract RoundTripStrategy is OneLoanStrategy {
     address public immutable aggregator;
     address public immutable pair;
     address public immutable other; // the token on the other side of the pair
@@ -29,9 +32,9 @@ contract RoundTripStrategy is IFlashStrategy {
         other = other_;
     }
 
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata)
-        external
-        payable
+    function _execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata)
+        internal
+        override
     {
         require(msg.sender == aggregator && initiator == address(this), "not my loan");
         uint256 got = _swap(token, amount);
@@ -40,7 +43,7 @@ contract RoundTripStrategy is IFlashStrategy {
     }
 
     function go(address token, uint256 amount, uint256 maxFee, address[] calldata skip) external {
-        FlashAggregator(payable(aggregator)).borrowWith(token, amount, address(this), "", maxFee, skip);
+        FlashAggregator(payable(aggregator)).borrowWith1(token, amount, address(this), "", maxFee, skip);
     }
 
     function _swap(address tokenIn, uint256 amountIn) private returns (uint256 out) {
@@ -146,7 +149,7 @@ contract V4MiniRouter is V4RoundTrip {
 
 /// A strategy that trades the whole loan on a Uniswap V4 pool and back: either
 /// by calling the PoolManager itself, or through a router.
-contract V4Trader is IFlashStrategy, V4RoundTrip {
+contract V4Trader is OneLoanStrategy, V4RoundTrip {
     address public immutable aggregator;
     address public immutable manager;
 
@@ -155,9 +158,9 @@ contract V4Trader is IFlashStrategy, V4RoundTrip {
         manager = manager_;
     }
 
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
-        external
-        payable
+    function _execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
+        internal
+        override
     {
         require(msg.sender == aggregator && initiator == address(this), "not my loan");
         (V4PoolKey memory key, address router) = abi.decode(data, (V4PoolKey, address));
@@ -174,7 +177,7 @@ contract V4Trader is IFlashStrategy, V4RoundTrip {
     function go(address token, uint256 amount, V4PoolKey calldata key, address router, address[] calldata skip)
         external
     {
-        FlashAggregator(payable(aggregator)).borrowWith(
+        FlashAggregator(payable(aggregator)).borrowWith1(
             token, amount, address(this), abi.encode(key, router), type(uint256).max, skip
         );
     }
@@ -294,7 +297,7 @@ contract MainnetForkTest is MainnetBase {
 
     function _wholeBook(address token) internal {
         uint256 max = agg.available(token);
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(token, max);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(token, max);
         console.log("legs", legs.length, "amount", max);
         console.log("total fee", totalFee);
         for (uint256 i = 1; i < legs.length; ++i) {
@@ -368,13 +371,13 @@ contract MainnetForkTest is MainnetBase {
 
         // Uniswap's pair is the bigger one, so it is the lender, and it is
         // locked when the strategy tries to trade on it.
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(USDC, amount);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(USDC, amount);
         assertEq(legs[0].lender, UNI2_USDC_WETH);
         vm.expectRevert(bytes("UniswapV2: LOCKED"));
         trader.go(USDC, amount, type(uint256).max, none);
 
         // Skipping it borrows from Sushi instead, and the trade goes through.
-        (legs,) = agg.planWith(USDC, amount, skip);
+        (legs,) = agg.planWith1(USDC, amount, skip);
         assertEq(legs[0].lender, SUSHI_USDC_WETH);
         uint256 before = IERC20Min(USDC).balanceOf(address(trader));
         trader.go(USDC, amount, type(uint256).max, skip);
@@ -398,7 +401,7 @@ contract MainnetForkTest is MainnetBase {
         _fund(USDC, address(trader), 5_000e6); // to cover the swap fees it loses
 
         uint256 amount = 100_000e6;
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(USDC, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(USDC, amount);
         assertEq(legs.length, 1);
         assertEq(legs[0].lender, UNI4_MANAGER);
         assertEq(fee, 0);
@@ -435,15 +438,15 @@ contract MainnetForkTest is MainnetBase {
         skip[0] = UNI4_MANAGER;
 
         // Free and big: the PoolManager is the lender unless told otherwise.
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(USDC, amount);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(USDC, amount);
         assertEq(legs[0].lender, UNI4_MANAGER);
         vm.expectRevert(abi.encodeWithSignature("AlreadyUnlocked()"));
         trader.go(USDC, amount, _v4EthUsdc(), address(router), new address[](0));
 
         // Skipped: the loan comes from the V2 pair and the router trades freely.
         assertEq(agg.availableWith(USDC, skip), agg.available(USDC) - IERC20Min(USDC).balanceOf(UNI4_MANAGER));
-        uint256 repay = agg.quoteWith(USDC, amount, skip);
-        (legs,) = agg.planWith(USDC, amount, skip);
+        uint256 repay = agg.quoteWith1(USDC, amount, skip);
+        (legs,) = agg.planWith1(USDC, amount, skip);
         assertEq(legs[0].lender, UNI2_USDC_WETH);
 
         uint256 before = IERC20Min(USDC).balanceOf(address(trader));
@@ -482,15 +485,15 @@ contract MainnetForkTest is MainnetBase {
         address[] memory skip = new address[](1);
         skip[0] = BALANCER_V2;
 
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(USDC, amount);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(USDC, amount);
         assertEq(legs[0].lender, BALANCER_V2);
         vm.prank(alice);
-        agg.borrow(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap));
+        agg.borrow1(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap));
         assertFalse(probe.ok());
         assertEq(probe.result(), locked, "Balancer V2 answers 'reentrancy' to a swap during its own loan");
 
         vm.prank(alice);
-        agg.borrowWith(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap), type(uint256).max, skip);
+        agg.borrowWith1(USDC, amount, address(probe), abi.encode(BALANCER_V2, swap), type(uint256).max, skip);
         assertFalse(probe.ok());
         assertTrue(keccak256(probe.result()) != keccak256(locked), "not locked once it is skipped");
         assertEq(probe.result(), abi.encodeWithSignature("Error(string)", "BAL#500"), "it got as far as the pool lookup");

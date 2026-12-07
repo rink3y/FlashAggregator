@@ -14,12 +14,13 @@ interface IWETH {
 // ============================================================================
 // FlashAggregator — universal multi-venue flash-loan borrower, one transaction.
 //
-//   borrow(token, amount, strategy, data)
+//   borrow(tokens, amounts, strategy, data)
 //
-//   token = any registered token (a WETH, USDC, USDT, ...)
-//       -> borrow only that token, strategy receives that token.
-//   token = 0x0000000000000000000000000000000000000000
-//       -> NATIVE mode: borrow from the sources of ALL tokens registered as
+//   One or several tokens in one loan. For each entry:
+//   tokens[i] = any registered token (a WETH, USDC, USDT, ...)
+//       -> borrow amounts[i] of that token, the strategy receives that token.
+//   tokens[i] = 0x0000000000000000000000000000000000000000
+//       -> NATIVE: borrow from the sources of ALL tokens registered as
 //          wrapped-native together, cheapest first, unwrap everything with
 //          withdraw(), and hand the strategy native ETH. The strategy pays back
 //          amount + fee in native ETH; the aggregator re-wraps (deposit) and
@@ -36,29 +37,33 @@ interface IWETH {
 //                one, is a new adapter contract; this contract never changes.
 //
 //   How a loan runs:
-//   - Asks every source of the token what it can lend and at what price, skips
-//     the empty ones, sorts the rest cheapest first (bigger first on a tie).
-//   - Greedily fills `amount` across them and opens the loans nested, so the
-//     whole amount is in hand at once.
-//   - In the deepest frame it sends the full `amount` to your strategy and
-//     calls IFlashStrategy.execute(initiator, token, amount, fee, data).
+//   - For each token in turn, asks every source of it what it can lend and at
+//     what price, skips the empty ones, sorts the rest cheapest first (bigger
+//     first on a tie) and greedily fills the amount across them.
+//   - A lender is used once per loan: most are locked while a loan from them
+//     is open, so one that already lends one token is not asked for another.
+//     Tokens earlier in the list choose their lenders first.
+//   - Opens all the loans nested, so everything is in hand at once.
+//   - In the deepest frame it sends every amount to your strategy and calls
+//     IFlashStrategy.execute(initiator, tokens, amounts, fees, data) once.
 //   - Repays principal + fee to every lender as the stack unwinds.
 //     All of it happens inside one transaction (one txid).
 //
-//   borrowWith(token, amount, strategy, data, maxFee, skip)
-//       the same loan with two guards: it reverts if the total fee would be
-//       above `maxFee`, and it never borrows from the lenders listed in `skip`
-//       (for example the pools your strategy is about to trade on, which would
-//       otherwise be locked).
+//   borrowWith(tokens, amounts, strategy, data, maxFees, skip)
+//       the same loan with two guards: it reverts if the fee of a token would
+//       be above its entry in `maxFees`, and it never borrows from the lenders
+//       listed in `skip` (for example the pools your strategy is about to trade
+//       on, which would otherwise be locked). Either list may be empty.
 //
 //   Anyone can call borrow(). Registry management, ownership and rescue() are
 //   owner-only.
 //
 //   Read-only helpers (token = address(0) for the combined native book):
-//     quote(token, amount)  — total you must pay back (amount + all fees)
-//     available(token)      — max you can borrow right now
-//     plan(token, amount)   — the exact lenders, amounts and fees a borrow would use
-//     planWith(token, amount, skip) — the same, leaving out the lenders in `skip`
+//     quote(tokens, amounts)  — what you must pay back per token (amount + fees)
+//     plan(tokens, amounts)   — the exact lenders, amounts and fees a borrow would use
+//     quoteWith / planWith(tokens, amounts, skip) — the same, leaving out `skip`
+//     available(token)        — max of one token you can borrow right now
+//     availableWith(token, skip)
 //     tokens(), sources(token), sourceCount(token)
 // ============================================================================
 contract FlashAggregator is IFlashCore {
@@ -84,6 +89,7 @@ contract FlashAggregator is IFlashCore {
         uint96 param;
         uint256 amount; // principal borrowed from this lender
         uint256 fee;    // fee owed to this lender on top of principal
+        uint256 index;  // which entry of the borrow's `tokens` this leg is for
     }
 
     /// Everything about the loan in progress. It is never written to storage:
@@ -92,10 +98,10 @@ contract FlashAggregator is IFlashCore {
     struct Loan {
         address initiator;
         address strategy;
-        address token; // borrowed token, or address(0) for native mode
-        uint256 amount;
-        uint256 totalFee;
-        Leg[] legs;
+        address[] tokens;  // what was asked for; address(0) = native
+        uint256[] amounts;
+        uint256[] fees;    // total fee per entry of `tokens`
+        Leg[] legs;        // every lender used, for all tokens together
         bytes data;
     }
 
@@ -130,6 +136,8 @@ contract FlashAggregator is IFlashCore {
     error NotOwner();
     error Busy();
     error ZeroAmount();
+    error NothingToBorrow();
+    error DuplicateToken(address token);
     error ZeroAddress();
     error UnknownToken(address token);
     error TokenExists(address token);
@@ -138,12 +146,12 @@ contract FlashAggregator is IFlashCore {
     error SourceExists(address token, address lender);
     error SourceNotFound(address token, address lender);
     error LengthMismatch();
-    error NotEnoughLiquidity(uint256 requested, uint256 available);
-    error FeeAboveMax(uint256 totalFee, uint256 maxFee);
+    error NotEnoughLiquidity(address token, uint256 requested, uint256 available);
+    error FeeAboveMax(address token, uint256 totalFee, uint256 maxFee);
     error NoActiveLoan();
     error NotAdapter(address caller, address expected);
     error LenderDidNotCallBack(address lender);
-    error StrategyDidNotRepay(uint256 have, uint256 need);
+    error StrategyDidNotRepay(address token, uint256 have, uint256 need);
     error BalanceDecreased(address token, uint256 have, uint256 need);
     error TransferFailed();
 
@@ -167,69 +175,79 @@ contract FlashAggregator is IFlashCore {
     // Entry point
     // =========================================================================
 
-    /// Borrow `amount` from as many registered sources as needed, cheapest
-    /// first, hand it to `strategy`, and repay everyone — one tx.
-    /// Open to anyone.
-    ///   token = a registered token  -> borrow only that token
-    ///   token = address(0)          -> native ETH from all wrapped-native tokens combined
+    /// Borrow one or several tokens from as many registered sources as needed,
+    /// cheapest first, hand everything to `strategy` in one call, and repay
+    /// everyone — one tx. Open to anyone.
+    ///   tokens_[i] = a registered token  -> amounts[i] of that token
+    ///   tokens_[i] = address(0)          -> native ETH from all wrapped-native tokens combined
+    /// A token may appear once.
     ///
-    /// The fee is whatever the cheapest sources charge at the moment the
+    /// The fees are whatever the cheapest sources charge at the moment the
     /// transaction runs, which can be more than quote() said a block earlier.
-    /// Use borrowWith() to put a ceiling on it.
-    function borrow(address token, uint256 amount, address strategy, bytes calldata data) external {
-        _borrow(token, amount, strategy, data, type(uint256).max, new address[](0));
+    /// Use borrowWith() to put a ceiling on them.
+    function borrow(address[] calldata tokens_, uint256[] calldata amounts, address strategy, bytes calldata data)
+        external
+    {
+        _borrow(tokens_, amounts, strategy, data, new uint256[](0), new address[](0));
     }
 
-    /// borrow() with two guards.
-    ///   maxFee = revert with FeeAboveMax if all fees together would exceed this.
-    ///   skip   = lenders that must not be used, even if they are the cheapest.
-    ///            Most lenders are locked while a loan from them is open, so list
-    ///            the ones your strategy needs to trade on.
+    /// borrow() with two guards. Either list may be empty.
+    ///   maxFees = one ceiling per token: revert with FeeAboveMax if the fees
+    ///             of tokens_[i] together would exceed maxFees[i].
+    ///   skip    = lenders that must not be used, even if they are the cheapest.
+    ///             Most lenders are locked while a loan from them is open, so
+    ///             list the ones your strategy needs to trade on.
     function borrowWith(
-        address token,
-        uint256 amount,
+        address[] calldata tokens_,
+        uint256[] calldata amounts,
         address strategy,
         bytes calldata data,
-        uint256 maxFee,
+        uint256[] calldata maxFees,
         address[] calldata skip
     ) external {
-        _borrow(token, amount, strategy, data, maxFee, skip);
+        _borrow(tokens_, amounts, strategy, data, maxFees, skip);
     }
 
     function _borrow(
-        address token,
-        uint256 amount,
+        address[] memory want,
+        uint256[] memory amounts,
         address strategy,
         bytes calldata data,
-        uint256 maxFee,
+        uint256[] memory maxFees,
         address[] memory skip
     ) private whenIdle {
-        if (amount == 0) revert ZeroAmount();
         if (strategy == address(0)) revert ZeroAddress();
-        _requireBorrowable(token);
+        uint256 n = want.length;
+        if (maxFees.length != 0 && maxFees.length != n) revert LengthMismatch();
 
-        (Leg[] memory legs, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, skip);
-        if (covered < amount) revert NotEnoughLiquidity(amount, covered);
-        if (totalFee > maxFee) revert FeeAboveMax(totalFee, maxFee);
+        (Leg[] memory legs, uint256[] memory fees) = _plan(want, amounts, skip);
+        for (uint256 r; r < n; ++r) {
+            if (maxFees.length != 0 && fees[r] > maxFees[r]) revert FeeAboveMax(want[r], fees[r], maxFees[r]);
+            emit Borrowed(msg.sender, want[r], amounts[r], fees[r], _legsFor(legs, r));
+        }
 
-        uint256[] memory held = _snapshot(token);
+        address[] memory watched = _watched(want);
+        uint256[] memory held = _balances(watched);
 
-        emit Borrowed(msg.sender, token, amount, totalFee, legs.length);
-        _open(0, Loan(msg.sender, strategy, token, amount, totalFee, legs, data));
+        _open(Loan(msg.sender, strategy, want, amounts, fees, legs, data));
         _state = IDLE;
 
         // Whatever the adapters, lenders and strategy did, this contract must
         // hold at least what it held before the loan.
-        _requireNoLoss(token, held);
+        for (uint256 i; i < watched.length; ++i) {
+            uint256 have = _balanceOf(watched[i]);
+            if (have < held[i]) revert BalanceDecreased(watched[i], have, held[i]);
+        }
     }
 
     // =========================================================================
     // Nested borrowing
     // =========================================================================
 
-    function _open(uint256 i, Loan memory loan) private {
-        Leg memory l = loan.legs[i];
-        bytes memory ctx = abi.encode(i, loan);
+    /// Opens the first loan. The others are opened from inside it, see onLoan().
+    function _open(Loan memory loan) private {
+        Leg memory l = loan.legs[0];
+        bytes memory ctx = abi.encode(uint256(0), loan);
         _state = keccak256(ctx);
         IFlashAdapter(l.adapter).borrow(l.lender, l.token, l.param, l.amount, l.fee, ctx);
         // A lender that returns without calling back never ran the strategy.
@@ -239,85 +257,127 @@ contract FlashAggregator is IFlashCore {
     /// Adapters call this from inside their lender's callback. See IFlashCore.
     function onLoan(address repayTo, bytes calldata ctx) external {
         if (keccak256(ctx) != _state) revert NoActiveLoan();
-        (uint256 i, Loan memory loan) = abi.decode(ctx, (uint256, Loan));
-        Leg memory l = loan.legs[i];
+        // The hash says ctx is, byte for byte, abi.encode(i, loan) as this
+        // contract wrote it. So it is read where it lies instead of being
+        // copied out and written again for every lender.
+        uint256 i;
+        Loan calldata loan;
+        assembly {
+            i := calldataload(ctx.offset)
+            loan := add(ctx.offset, calldataload(add(ctx.offset, 32)))
+        }
+        Leg calldata l = loan.legs[i];
         if (msg.sender != l.adapter) revert NotAdapter(msg.sender, l.adapter);
 
         if (i + 1 < loan.legs.length) {
-            _open(i + 1, loan); // go deeper
+            // go deeper: the same bytes, pointing at the next lender
+            Leg calldata d = loan.legs[i + 1];
+            bytes memory next = ctx;
+            assembly {
+                mstore(add(next, 32), add(i, 1))
+            }
+            _state = keccak256(next);
+            IFlashAdapter(d.adapter).borrow(d.lender, d.token, d.param, d.amount, d.fee, next);
+            if (_state != RUNNING) revert LenderDidNotCallBack(d.lender);
         } else {
             _state = RUNNING; // deepest frame: everything is in hand, no more callbacks
-            if (loan.token == address(0)) _runNative(loan);
-            else _runToken(loan);
+            _run(loan);
         }
 
         l.token.safeTransfer(repayTo, l.amount + l.fee);
         emit LegRepaid(i, l.lender, l.token, l.amount, l.fee);
     }
 
-    function _runToken(Loan memory loan) private {
-        // Balance now = anything already held + the full borrowed amount.
-        // After the strategy we need that much again plus all the fees, so the
-        // strategy can never pay the lenders out of funds left in here.
-        uint256 start = loan.token.balanceOf(address(this));
+    /// Everything is borrowed. Hand it all to the strategy, in one call, and
+    /// make sure every token comes back with its fee.
+    function _run(Loan calldata loan) private {
+        address[] memory want = loan.tokens;
+        uint256[] memory amounts = loan.amounts;
+        uint256[] memory fees = loan.fees;
+        uint256 n = want.length;
 
-        loan.token.safeTransfer(loan.strategy, loan.amount);
-        IFlashStrategy(loan.strategy).execute(loan.initiator, loan.token, loan.amount, loan.totalFee, loan.data);
+        // 1. the native part was borrowed as WETH: unwrap it into native ETH
+        bool native;
+        for (uint256 r; r < n; ++r) {
+            if (want[r] == address(0)) native = true;
+        }
+        if (native) _unwrap(loan, want);
 
-        uint256 have = loan.token.balanceOf(address(this));
-        if (have < start + loan.totalFee) revert StrategyDidNotRepay(have, start + loan.totalFee);
+        // 2. Balances now = anything already held + everything borrowed. After
+        //    the strategy we need that much again plus the fees, so the
+        //    strategy can never pay the lenders out of funds left in here.
+        uint256[] memory start = _balances(want);
+
+        // 3. hand over: tokens by transfer, native ETH as the value of the call
+        address strategy = loan.strategy;
+        uint256 value;
+        for (uint256 r; r < n; ++r) {
+            if (want[r] == address(0)) value = amounts[r];
+            else want[r].safeTransfer(strategy, amounts[r]);
+        }
+        IFlashStrategy(strategy).execute{value: value}(loan.initiator, want, amounts, fees, loan.data);
+
+        // 4. every token must be back, with its fee
+        for (uint256 r; r < n; ++r) {
+            uint256 have = _balanceOf(want[r]);
+            uint256 need = start[r] + fees[r];
+            if (have < need) revert StrategyDidNotRepay(want[r], have, need);
+        }
+
+        // 5. wrap back exactly what each native lender is owed, in the WETH it lent
+        if (native) _wrap(loan, want);
     }
 
-    function _runNative(Loan memory loan) private {
-        uint256 n = loan.legs.length;
-
-        // 1. unwrap every borrowed WETH into native ETH
-        for (uint256 i; i < n; ++i) IWETH(loan.legs[i].token).withdraw(loan.legs[i].amount);
-
-        // 2. hand the strategy `amount` ETH; it must send back amount + fee.
-        //    Measured the same way as token mode, so ETH left in here can
-        //    never be used to cover the fee.
-        uint256 start = address(this).balance;
-        IFlashStrategy(loan.strategy).execute{value: loan.amount}(
-            loan.initiator, address(0), loan.amount, loan.totalFee, loan.data
-        );
-        uint256 have = address(this).balance;
-        if (have < start + loan.totalFee) revert StrategyDidNotRepay(have, start + loan.totalFee);
-
-        // 3. wrap back exactly what each lender is owed, in the WETH it lent
-        for (uint256 i; i < n; ++i) {
-            IWETH(loan.legs[i].token).deposit{value: loan.legs[i].amount + loan.legs[i].fee}();
-        }
-    }
-
-    /// Own balances that a loan of `token` can touch: the token itself, or in
-    /// native mode native ETH followed by every wrapped-native token.
-    function _snapshot(address token) private view returns (uint256[] memory held) {
-        if (token != address(0)) {
-            held = new uint256[](1);
-            held[0] = token.balanceOf(address(this));
-            return held;
-        }
-        uint256 n = _tokens.length;
-        held = new uint256[](n + 1);
-        held[0] = address(this).balance;
-        for (uint256 t; t < n; ++t) {
-            if (_info[_tokens[t]].wrappedNative) held[t + 1] = _tokens[t].balanceOf(address(this));
+    function _unwrap(Loan calldata loan, address[] memory want) private {
+        uint256 m = loan.legs.length;
+        for (uint256 i; i < m; ++i) {
+            Leg calldata l = loan.legs[i];
+            if (want[l.index] == address(0)) IWETH(l.token).withdraw(l.amount);
         }
     }
 
-    function _requireNoLoss(address token, uint256[] memory held) private view {
-        if (token != address(0)) {
-            uint256 have = token.balanceOf(address(this));
-            if (have < held[0]) revert BalanceDecreased(token, have, held[0]);
-            return;
+    function _wrap(Loan calldata loan, address[] memory want) private {
+        uint256 m = loan.legs.length;
+        for (uint256 i; i < m; ++i) {
+            Leg calldata l = loan.legs[i];
+            if (want[l.index] == address(0)) IWETH(l.token).deposit{value: l.amount + l.fee}();
         }
-        if (address(this).balance < held[0]) revert BalanceDecreased(address(0), address(this).balance, held[0]);
-        for (uint256 t = 1; t < held.length; ++t) {
-            address w = _tokens[t - 1];
-            if (!_info[w].wrappedNative) continue;
-            uint256 have = w.balanceOf(address(this));
-            if (have < held[t]) revert BalanceDecreased(w, have, held[t]);
+    }
+
+    /// Own balances a loan of `want` can touch: each token asked for, and for
+    /// the native part native ETH (the address(0) entry) plus every
+    /// wrapped-native token.
+    function _watched(address[] memory want) private view returns (address[] memory list) {
+        uint256 n = want.length;
+        bool native;
+        for (uint256 r; r < n; ++r) {
+            if (want[r] == address(0)) native = true;
+        }
+        if (!native) return want;
+        uint256 t = _tokens.length;
+        list = new address[](n + t);
+        uint256 k;
+        for (uint256 r; r < n; ++r) list[k++] = want[r];
+        for (uint256 i; i < t; ++i) {
+            if (_info[_tokens[i]].wrappedNative) list[k++] = _tokens[i];
+        }
+        assembly {
+            mstore(list, k) // trim unused slots
+        }
+    }
+
+    function _balances(address[] memory list) private view returns (uint256[] memory held) {
+        held = new uint256[](list.length);
+        for (uint256 i; i < list.length; ++i) held[i] = _balanceOf(list[i]);
+    }
+
+    function _balanceOf(address token) private view returns (uint256) {
+        return token == address(0) ? address(this).balance : token.balanceOf(address(this));
+    }
+
+    function _legsFor(Leg[] memory legs, uint256 r) private pure returns (uint256 count) {
+        for (uint256 i; i < legs.length; ++i) {
+            if (legs[i].index == r) ++count;
         }
     }
 
@@ -325,24 +385,31 @@ contract FlashAggregator is IFlashCore {
     // Planning
     // =========================================================================
 
-    /// Total you must pay back (amount borrowed + all fees) to borrow `amount`.
-    ///   token = a registered token -> that token only
-    ///   token = address(0)         -> native ETH from all wrapped-native tokens combined
-    /// Reverts with NotEnoughLiquidity if the sources can't cover `amount`.
-    function quote(address token, uint256 amount) external view returns (uint256 totalRepay) {
-        return _quote(token, amount, new address[](0));
+    /// What you must pay back for each token (amount borrowed + all its fees)
+    /// to borrow `amounts` of `tokens_` together.
+    ///   tokens_[i] = a registered token -> that token only
+    ///   tokens_[i] = address(0)         -> native ETH from all wrapped-native tokens combined
+    /// Reverts with NotEnoughLiquidity if the sources can't cover one of them.
+    function quote(address[] calldata tokens_, uint256[] calldata amounts)
+        external
+        view
+        returns (uint256[] memory repay)
+    {
+        return _quote(tokens_, amounts, new address[](0));
     }
 
     /// quote() for a borrowWith() that skips the lenders in `skip`.
-    function quoteWith(address token, uint256 amount, address[] calldata skip)
+    function quoteWith(address[] calldata tokens_, uint256[] calldata amounts, address[] calldata skip)
         external
         view
-        returns (uint256 totalRepay)
+        returns (uint256[] memory repay)
     {
-        return _quote(token, amount, skip);
+        return _quote(tokens_, amounts, skip);
     }
 
-    /// Max you can borrow right now (token = address(0) for the combined native book).
+    /// Max of one token you can borrow right now, on its own (token =
+    /// address(0) for the combined native book). Borrowed together with other
+    /// tokens it can be less, because a lender is used once per loan.
     function available(address token) external view returns (uint256) {
         return _available(token, new address[](0));
     }
@@ -352,59 +419,90 @@ contract FlashAggregator is IFlashCore {
         return _available(token, skip);
     }
 
-    function _quote(address token, uint256 amount, address[] memory skip) private view returns (uint256) {
-        _requireBorrowable(token);
-        (, uint256 totalFee, uint256 covered) = _buildPlan(token, amount, skip);
-        if (covered < amount) revert NotEnoughLiquidity(amount, covered);
-        return amount + totalFee;
+    function _quote(address[] memory want, uint256[] memory amounts, address[] memory skip)
+        private
+        view
+        returns (uint256[] memory repay)
+    {
+        (, repay) = _plan(want, amounts, skip);
+        for (uint256 r; r < repay.length; ++r) repay[r] += amounts[r];
     }
 
-    function _available(address token, address[] memory skip) private view returns (uint256) {
+    function _available(address token, address[] memory skip) private view returns (uint256 covered) {
         _requireBorrowable(token);
-        (,, uint256 covered) = _buildPlan(token, type(uint256).max, skip);
-        return covered;
+        (,, covered) = _fill(token, type(uint256).max, 0, skip, new Leg[][](0));
     }
 
-    /// The lenders a borrow of `amount` would use right now, in the order they
-    /// are opened, with the amount and fee of each. Most lenders are locked
-    /// while a loan from them is open, so a strategy that wants to trade on one
-    /// of them in the same transaction should check this first.
-    function plan(address token, uint256 amount) external view returns (Leg[] memory legs, uint256 totalFee) {
-        return _plan(token, amount, new address[](0));
+    /// The lenders a borrow would use right now, in the order they are opened,
+    /// with the amount and fee of each, and the total fee per token. Most
+    /// lenders are locked while a loan from them is open, so a strategy that
+    /// wants to trade on one of them in the same transaction should check this
+    /// first. legs[i].index says which entry of `tokens_` a leg is for.
+    function plan(address[] calldata tokens_, uint256[] calldata amounts)
+        external
+        view
+        returns (Leg[] memory legs, uint256[] memory fees)
+    {
+        return _plan(tokens_, amounts, new address[](0));
     }
 
     /// plan() for a borrowWith() that skips the lenders in `skip`.
-    /// The amount to pay back is `amount + totalFee`.
-    function planWith(address token, uint256 amount, address[] calldata skip)
+    /// The amount to pay back for tokens_[i] is `amounts[i] + fees[i]`.
+    function planWith(address[] calldata tokens_, uint256[] calldata amounts, address[] calldata skip)
         external
         view
-        returns (Leg[] memory legs, uint256 totalFee)
+        returns (Leg[] memory legs, uint256[] memory fees)
     {
-        return _plan(token, amount, skip);
+        return _plan(tokens_, amounts, skip);
     }
 
-    function _plan(address token, uint256 amount, address[] memory skip)
+    /// Checks the request and plans every token in turn. A lender chosen for
+    /// one token is left out for the ones after it.
+    function _plan(address[] memory want, uint256[] memory amounts, address[] memory skip)
         private
         view
-        returns (Leg[] memory legs, uint256 totalFee)
+        returns (Leg[] memory legs, uint256[] memory fees)
     {
-        _requireBorrowable(token);
-        uint256 covered;
-        (legs, totalFee, covered) = _buildPlan(token, amount, skip);
-        if (covered < amount) revert NotEnoughLiquidity(amount, covered);
+        uint256 n = want.length;
+        if (n == 0) revert NothingToBorrow();
+        if (amounts.length != n) revert LengthMismatch();
+
+        Leg[][] memory parts = new Leg[][](n);
+        fees = new uint256[](n);
+        uint256 total;
+        for (uint256 r; r < n; ++r) {
+            if (amounts[r] == 0) revert ZeroAmount();
+            _requireBorrowable(want[r]);
+            for (uint256 q; q < r; ++q) {
+                if (want[q] == want[r]) revert DuplicateToken(want[r]);
+            }
+            uint256 covered;
+            (parts[r], fees[r], covered) = _fill(want[r], amounts[r], r, skip, parts);
+            if (covered < amounts[r]) revert NotEnoughLiquidity(want[r], amounts[r], covered);
+            total += parts[r].length;
+        }
+
+        legs = new Leg[](total);
+        uint256 k;
+        for (uint256 r; r < n; ++r) {
+            for (uint256 i; i < parts[r].length; ++i) legs[k++] = parts[r][i];
+        }
     }
 
     function _requireBorrowable(address token) private view {
         if (token != address(0) && !_info[token].listed) revert UnknownToken(token);
     }
 
-    function _buildPlan(address token, uint256 amount, address[] memory skip)
+    /// The legs that cover `amount` of one token, cheapest first. `taken` holds
+    /// the legs already chosen for the tokens before it: their lenders are not
+    /// available any more.
+    function _fill(address token, uint256 amount, uint256 index, address[] memory skip, Leg[][] memory taken)
         private
         view
         returns (Leg[] memory legs, uint256 totalFee, uint256 covered)
     {
         // 1. collect every source that has something to lend (one token, or
-        //    every wrapped-native token in native mode). While collecting,
+        //    every wrapped-native token for the native part). While collecting,
         //    .amount holds what the source can lend and .fee its rate.
         Leg[] memory cand;
         uint256 m;
@@ -419,11 +517,11 @@ contract FlashAggregator is IFlashCore {
             if (wrapped == 0) revert NoWrappedNative();
             cand = new Leg[](n);
             for (uint256 t; t < _tokens.length; ++t) {
-                if (_info[_tokens[t]].wrappedNative) m = _collect(_tokens[t], skip, cand, m);
+                if (_info[_tokens[t]].wrappedNative) m = _collect(_tokens[t], index, skip, taken, cand, m);
             }
         } else {
             cand = new Leg[](_sources[token].length);
-            m = _collect(token, skip, cand, m);
+            m = _collect(token, index, skip, taken, cand, m);
         }
 
         // 2. insertion sort: cheapest rate first, larger source first on a tie
@@ -468,21 +566,32 @@ contract FlashAggregator is IFlashCore {
     /// left out. One that answers and then refuses the loan itself (a paused
     /// lender, say) still fails the borrow: skip it with borrowWith() until
     /// the owner removes it.
-    function _collect(address token, address[] memory skip, Leg[] memory cand, uint256 m)
-        private
-        view
-        returns (uint256)
-    {
+    function _collect(
+        address token,
+        uint256 index,
+        address[] memory skip,
+        Leg[][] memory taken,
+        Leg[] memory cand,
+        uint256 m
+    ) private view returns (uint256) {
         Source[] storage list = _sources[token];
         uint256 min = _info[token].minLiquidity;
         for (uint256 i; i < list.length; ++i) {
             Source memory s = list[i];
-            if (_contains(skip, s.lender)) continue;
+            if (_contains(skip, s.lender) || _taken(taken, index, s.lender)) continue;
             try IFlashAdapter(s.adapter).liquidity(s.lender, token, s.param) returns (uint256 a, uint256 rate) {
-                if (a != 0 && a >= min) cand[m++] = Leg(s.adapter, s.lender, token, s.param, a, rate);
+                if (a != 0 && a >= min) cand[m++] = Leg(s.adapter, s.lender, token, s.param, a, rate, index);
             } catch {}
         }
         return m;
+    }
+
+    /// Is `lender` already lending one of the tokens planned before `index`?
+    function _taken(Leg[][] memory taken, uint256 index, address lender) private pure returns (bool) {
+        for (uint256 r; r < index && r < taken.length; ++r) {
+            if (_used(taken[r], taken[r].length, lender)) return true;
+        }
+        return false;
     }
 
     function _before(Leg memory a, Leg memory b) private pure returns (bool) {

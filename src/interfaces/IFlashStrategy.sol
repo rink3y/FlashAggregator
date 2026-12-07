@@ -3,25 +3,33 @@ pragma solidity ^0.8.20;
 
 /// Implement this in your own contract to receive a loan from FlashAggregator.
 ///
+/// execute() is called once, with everything borrowed already in hand.
+/// tokens / amounts / fees are lists of the same length, in the order they were
+/// given to borrow(). A loan of one token has lists of length 1.
+///
 /// initiator = the address that called borrow(). Anyone can call borrow() and
 ///     name ANY strategy, so your strategy MUST check both, e.g.
 ///     require(msg.sender == AGGREGATOR && initiator == address(this));
 ///     otherwise a stranger can make your strategy pay their fees.
 ///
-/// token != address(0): `amount` of `token` is already in your contract.
-///     Before returning, transfer `amount + fee` of `token` to msg.sender.
-/// token == address(0): `amount` of native ETH arrives as msg.value of this call.
-///     Before returning, send `amount + fee` native ETH to msg.sender, e.g.
-///     (bool ok, ) = payable(msg.sender).call{value: amount + fee}("");
+/// tokens[i] != address(0): amounts[i] of tokens[i] is already in your contract.
+///     Before returning, transfer amounts[i] + fees[i] of it to msg.sender.
+/// tokens[i] == address(0): amounts[i] of native ETH arrives as msg.value of this call.
+///     Before returning, send amounts[i] + fees[i] native ETH to msg.sender, e.g.
+///     (bool ok, ) = payable(msg.sender).call{value: amounts[i] + fees[i]}("");
 ///
-/// `fee` is decided when the transaction runs, from whatever the cheapest
-///     lenders charge at that moment. If your strategy pays it out of its own
-///     balance, cap it: borrow with borrowWith(..., maxFee, skip), or
-///     require(fee <= ...) here.
+/// The fees are decided when the transaction runs, from whatever the cheapest
+///     lenders charge at that moment. If your strategy pays them out of its own
+///     balance, cap them: borrow with borrowWith(..., maxFees, skip), or
+///     require(fees[i] <= ...) here.
 ///
 /// Anything you keep above that is your profit.
 interface IFlashStrategy {
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
-        external
-        payable;
+    function execute(
+        address initiator,
+        address[] calldata tokens,
+        uint256[] calldata amounts,
+        uint256[] calldata fees,
+        bytes calldata data
+    ) external payable;
 }

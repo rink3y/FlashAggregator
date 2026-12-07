@@ -9,6 +9,9 @@ import {PancakeInfinityAdapter} from "../../src/adapters/PancakeInfinityAdapter.
 import {TestStrategy} from "../mocks/TestStrategy.sol";
 import {ScriptedStrategy} from "../mocks/Attackers.sol";
 import {ForkHarness, IERC20Bal, IVaultLike} from "./ForkHarness.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 /// The adapters for protocols that are not on Ethereum mainnet, each against
 /// the live contracts on its own chain: Solidly-style pools (Aerodrome on Base,
@@ -91,7 +94,7 @@ contract OtherChainsForkTest is ForkHarness {
         _fund(BASE_USDC, address(strat), feeAfter);
         vm.expectRevert();
         vm.prank(alice);
-        agg.borrow(BASE_USDC, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
+        agg.borrow1(BASE_USDC, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
     }
 
     function test_fork_base_pancakeInfinity() public {
@@ -178,7 +181,7 @@ contract OtherChainsForkTest is ForkHarness {
             );
             c[1] = ScriptedStrategy.Call(BSC_USDT, 0, abi.encodeWithSelector(0xa9059cbb, address(agg), amount), true);
             vm.expectRevert(bytes4(keccak256("CurrencyNotSettled()")));
-            agg.borrow(BSC_USDT, amount, address(evil), abi.encode(c));
+            agg.borrow1(BSC_USDT, amount, address(evil), abi.encode(c));
         }
         assertEq(IERC20Bal(BSC_USDT).balanceOf(INFINITY_VAULT), held);
         assertEq(IERC20Bal(BSC_USDT).balanceOf(address(evil)), 0);
@@ -238,7 +241,7 @@ contract OtherChainsForkTest is ForkHarness {
         address[3] memory tokens = [BSC_USDT, WBNB, address(0)];
         for (uint256 i; i < tokens.length; ++i) {
             uint256 max = agg.available(tokens[i]);
-            (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(tokens[i], max);
+            (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(tokens[i], max);
             console.log("legs", legs.length, "amount", max);
             console.log("total fee", totalFee);
             assertEq(legs[0].lender, INFINITY_VAULT, "the free lender goes first");

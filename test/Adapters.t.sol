@@ -6,6 +6,9 @@ import {FlashAggregator} from "../src/FlashAggregator.sol";
 import {BaseAdapter} from "../src/adapters/BaseAdapter.sol";
 import {MockAavePool, MockAToken} from "./mocks/Lenders.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
+import {One, OneLoanStrategy} from "./mocks/One.sol";
+
+using One for FlashAggregator;
 
 
 /// Every other adapter.
@@ -14,10 +17,10 @@ import {TestStrategy} from "./mocks/TestStrategy.sol";
 contract AdaptersTest is Protocols {
     function _roundTrip(address lender, address holder, uint256 amount, uint256 expectedFee) internal {
         uint256 before = usdc.balanceOf(holder);
-        assertEq(agg.quote(token, amount), amount + expectedFee, "quote");
+        assertEq(agg.quote1(token, amount), amount + expectedFee, "quote");
         _fundStrategy(token, expectedFee);
 
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(strat.balanceDuringLoan(), amount + expectedFee, "strategy got the loan");
         assertEq(usdc.balanceOf(address(strat)), 0, "strategy paid exactly the fee");
@@ -47,8 +50,8 @@ contract AdaptersTest is Protocols {
             return;
         }
         _add(address(v4), manager);
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 0, 1000e6));
-        agg.borrow(token, 1000e6, address(strat), _data(TestStrategy.Mode.Keep));
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, address(usdc), 0, 1000e6));
+        agg.borrow1(token, 1000e6, address(strat), _data(TestStrategy.Mode.Keep));
     }
 
     // =========================================================================
@@ -99,7 +102,7 @@ contract AdaptersTest is Protocols {
         agg.addSource(address(usdt), address(morphoAdapter), morpho, 0);
 
         for (uint256 i; i < 2; ++i) {
-            agg.borrow(address(usdt), 400_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+            agg.borrow1(address(usdt), 400_000e6, address(strat), _data(TestStrategy.Mode.Repay));
         }
         assertEq(usdt.balanceOf(morpho), 1_000_000e6);
         assertEq(usdt.balanceOf(address(strat)), 0);
@@ -121,18 +124,18 @@ contract AdaptersTest is Protocols {
         _add(address(aave), address(aavePool));
         address aToken = aavePool.getReserveData(token).aTokenAddress;
         // 0.05% of 1001 = 0.5005 -> Aave rounds half-up to 1, we plan ceil = 1
-        uint256 planned = agg.quote(token, 1001) - 1001;
+        uint256 planned = agg.quote1(token, 1001) - 1001;
         assertEq(planned, 1);
         _fundStrategy(token, planned);
-        agg.borrow(token, 1001, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, 1001, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(aToken), 4_000_000e6 + 1);
 
         // 0.05% of 999 = 0.4995 -> Aave charges 0, we planned 1: the spare wei
         // stays in the adapter, where the owner can collect it
-        planned = agg.quote(token, 999) - 999;
+        planned = agg.quote1(token, 999) - 999;
         assertEq(planned, 1);
         _fundStrategy(token, planned);
-        agg.borrow(token, 999, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, 999, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(aToken), 4_000_000e6 + 1);
         assertEq(usdc.balanceOf(address(aave)), 1);
     }
@@ -155,7 +158,7 @@ contract AdaptersTest is Protocols {
         // the adapter plans with 0.01% but the pool charges 0.05%
         _fundStrategy(token, 1000e6);
         vm.expectRevert(abi.encodeWithSelector(BaseAdapter.FeeTooHigh.selector, 500e6, 100e6));
-        agg.borrow(token, 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay));
     }
 
     /// A reserve nobody supplied to cannot flash-lend in real Aave, whatever
@@ -182,9 +185,9 @@ contract AdaptersTest is Protocols {
         assertEq(agg.available(token), 4_000_000e6 - 501);
 
         uint256 amount = agg.available(token);
-        uint256 fee = agg.quote(token, amount) - amount;
+        uint256 fee = agg.quote1(token, amount) - amount;
         _fundStrategy(token, fee);
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(address(strat)), 0);
     }
 
@@ -218,7 +221,7 @@ contract AdaptersTest is Protocols {
             abi.encode(type(uint256).max - 1e30)
         );
         assertEq(agg.available(token), type(uint128).max);
-        assertEq(agg.quote(token, 100_000e6), 100_000e6 + 90e6);
+        assertEq(agg.quote1(token, 100_000e6), 100_000e6 + 90e6);
     }
 
     function test_erc3156_unsupportedTokenLendsNothing() public {
@@ -256,7 +259,7 @@ contract AdaptersTest is Protocols {
         if (manager != address(0)) _add(address(v4), manager);
 
         uint256 amount = agg.available(token);
-        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 totalFee) = agg.plan1(token, amount);
         assertEq(legs.length, manager != address(0) ? 8 : 7);
 
         // free sources first (largest first), then by price:
@@ -274,7 +277,7 @@ contract AdaptersTest is Protocols {
         assertEq(amount, lendersBefore - heldV3 - 600_000e6 + (heldV3 * 999) / 1000 + 599_400e6);
 
         _fundStrategy(token, totalFee);
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertEq(strat.balanceDuringLoan(), amount + totalFee, "the whole book was in hand at once");
         assertEq(usdc.balanceOf(address(strat)), 0);

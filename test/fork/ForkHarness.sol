@@ -21,6 +21,9 @@ import {BancorV3Adapter} from "../../src/adapters/BancorV3Adapter.sol";
 import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {TestStrategy} from "../mocks/TestStrategy.sol";
 import {ScriptedStrategy} from "../mocks/Attackers.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 interface IERC20Bal {
     function balanceOf(address) external view returns (uint256);
@@ -74,11 +77,11 @@ contract DirectBorrower {
 }
 
 /// A strategy that makes one call during its loan and keeps the answer.
-contract ProbeStrategy is IFlashStrategy {
+contract ProbeStrategy is OneLoanStrategy {
     bool public ok;
     bytes public result;
 
-    function execute(address, address token, uint256 amount, uint256 fee, bytes calldata data) external payable {
+    function _execute(address, address token, uint256 amount, uint256 fee, bytes calldata data) internal override {
         (address target, bytes memory call) = abi.decode(data, (address, bytes));
         (ok, result) = target.call(call);
         (bool sent,) = token.call(abi.encodeWithSelector(0xa9059cbb, msg.sender, amount + fee));
@@ -171,12 +174,12 @@ abstract contract ForkHarness is Test {
 
     /// One loan, with the strategy holding exactly the fee beforehand.
     function _loan(address token, uint256 amount) internal returns (uint256 fee) {
-        fee = agg.quote(token, amount) - amount;
+        fee = agg.quote1(token, amount) - amount;
         _fund(token, address(strat), fee);
         uint256 before = _bal(token, address(strat));
 
         vm.prank(alice);
-        agg.borrow(token, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
+        agg.borrow1(token, amount, address(strat), abi.encode(TestStrategy.Mode.Repay, address(0), bytes("")));
 
         assertEq(strat.balanceDuringLoan(), before + amount, "strategy held the whole loan");
         assertEq(_bal(token, address(strat)), before - fee, "strategy paid exactly the quoted fee");

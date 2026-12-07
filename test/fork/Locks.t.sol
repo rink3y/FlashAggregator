@@ -7,6 +7,9 @@ import {FlashAggregator} from "../../src/FlashAggregator.sol";
 import {BancorV3Adapter} from "../../src/adapters/BancorV3Adapter.sol";
 import {IFlashStrategy} from "../../src/interfaces/IFlashStrategy.sol";
 import {ForkHarness, ProbeStrategy, IERC20Bal} from "./ForkHarness.sol";
+import {One, OneLoanStrategy} from "../mocks/One.sol";
+
+using One for FlashAggregator;
 
 // ---- Balancer V3 --------------------------------------------------------------
 
@@ -45,7 +48,7 @@ interface IPermit2 {
 
 /// Sells the whole loan on a Balancer V3 pool and buys it back: by calling the
 /// Vault itself, or through Balancer's own Router.
-contract BalancerV3Trader is IFlashStrategy {
+contract BalancerV3Trader is OneLoanStrategy {
     address internal constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     address public immutable aggregator;
     address public immutable vault;
@@ -55,9 +58,9 @@ contract BalancerV3Trader is IFlashStrategy {
         vault = vault_;
     }
 
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
-        external
-        payable
+    function _execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
+        internal
+        override
     {
         require(msg.sender == aggregator && initiator == address(this), "not my loan");
         (address pool, address other, address router) = abi.decode(data, (address, address, address));
@@ -78,7 +81,7 @@ contract BalancerV3Trader is IFlashStrategy {
     function go(address token, uint256 amount, address pool, address other, address router, address[] calldata skip)
         external
     {
-        FlashAggregator(payable(aggregator)).borrowWith(
+        FlashAggregator(payable(aggregator)).borrowWith1(
             token, amount, address(this), abi.encode(pool, other, router), type(uint256).max, skip
         );
     }
@@ -196,7 +199,7 @@ contract InfinityMiniRouter is InfinityRoundTrip {
     }
 }
 
-contract InfinityTrader is IFlashStrategy, InfinityRoundTrip {
+contract InfinityTrader is OneLoanStrategy, InfinityRoundTrip {
     address public immutable aggregator;
     address public immutable vault;
 
@@ -205,9 +208,9 @@ contract InfinityTrader is IFlashStrategy, InfinityRoundTrip {
         vault = vault_;
     }
 
-    function execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
-        external
-        payable
+    function _execute(address initiator, address token, uint256 amount, uint256 fee, bytes calldata data)
+        internal
+        override
     {
         require(msg.sender == aggregator && initiator == address(this), "not my loan");
         (InfinityPoolKey memory key, address router) = abi.decode(data, (InfinityPoolKey, address));
@@ -224,7 +227,7 @@ contract InfinityTrader is IFlashStrategy, InfinityRoundTrip {
     function go(address token, uint256 amount, InfinityPoolKey calldata key, address router, address[] calldata skip)
         external
     {
-        FlashAggregator(payable(aggregator)).borrowWith(
+        FlashAggregator(payable(aggregator)).borrowWith1(
             token, amount, address(this), abi.encode(key, router), type(uint256).max, skip
         );
     }
@@ -250,7 +253,7 @@ contract LenderLocksForkTest is ForkHarness {
         returns (bool ok, bytes memory result)
     {
         vm.prank(alice);
-        agg.borrowWith(token, amount, address(probe), abi.encode(target, call), type(uint256).max, skip);
+        agg.borrowWith1(token, amount, address(probe), abi.encode(target, call), type(uint256).max, skip);
         return (probe.ok(), probe.result());
     }
 
@@ -272,7 +275,7 @@ contract LenderLocksForkTest is ForkHarness {
     }
 
     function _lender(address token, uint256 amount, address[] memory skip) internal view returns (address) {
-        (FlashAggregator.Leg[] memory legs,) = agg.planWith(token, amount, skip);
+        (FlashAggregator.Leg[] memory legs,) = agg.planWith1(token, amount, skip);
         return legs[0].lender;
     }
 
@@ -575,7 +578,7 @@ contract LenderLocksForkTest is ForkHarness {
 
         address[] memory skip = _skip(INFINITY_VAULT);
         assertEq(_lender(BSC_USDT, amount, skip), PANCAKE_V3_USDT_WBNB);
-        uint256 fee = agg.quoteWith(BSC_USDT, amount, skip) - amount;
+        uint256 fee = agg.quoteWith1(BSC_USDT, amount, skip) - amount;
         uint256 before = IERC20Bal(BSC_USDT).balanceOf(address(trader));
         uint256 routerUsdt = IERC20Bal(BSC_USDT).balanceOf(address(router));
         uint256 routerBnb = address(router).balance;

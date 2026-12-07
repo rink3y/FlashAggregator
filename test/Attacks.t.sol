@@ -9,6 +9,9 @@ import {MorphoAdapter} from "../src/adapters/MorphoAdapter.sol";
 import {UniswapV2Adapter} from "../src/adapters/UniswapV2Adapter.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {MockERC20} from "./mocks/Tokens.sol";
+import {One, OneLoanStrategy} from "./mocks/One.sol";
+
+using One for FlashAggregator;
 import {
     ScriptedStrategy,
     GuardedStrategy,
@@ -55,7 +58,9 @@ contract AttacksTest is Protocols {
         returns (bytes memory payload, bytes memory ctx)
     {
         ctx = abi.encode(
-            uint256(0), FlashAggregator.Loan(address(this), address(evil), token, amount, totalFee, legs, data)
+            uint256(0), FlashAggregator.Loan(
+                address(this), address(evil), One.a(token), One.u(amount), One.u(totalFee), legs, data
+            )
         );
         payload = abi.encode(token, legs[0].amount, legs[0].fee, ctx);
     }
@@ -127,12 +132,12 @@ contract AttacksTest is Protocols {
     }
 
     function test_attack_forgedCallbacks_whileNoLoanIsRunning() public {
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(token, 1000e6);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(token, 1000e6);
         (bytes memory payload,) = _genuinePayload(legs, 1000e6, fee, "");
         ScriptedStrategy.Call[] memory c = _pointLendersAtAdapters(payload);
 
         uint256 lenders = _totalHeldByLenders();
-        evil.execute(address(0), address(0), 0, 0, abi.encode(c)); // run the script directly, no loan
+        evil.execute(address(0), One.a(address(0)), One.u(0), One.u(0), abi.encode(c)); // run the script directly, no loan
         _assertAllRejected(address(evil));
         assertEq(_totalHeldByLenders(), lenders);
     }
@@ -141,7 +146,7 @@ contract AttacksTest is Protocols {
     /// the other lenders are not locked and really do call the adapters).
     function test_attack_forgedCallbacks_fromInsideALoan() public {
         uint256 amount = 2_000_000e6; // Morpho alone covers it
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(token, amount);
         assertEq(legs.length, 1);
         assertEq(legs[0].lender, morpho);
 
@@ -153,14 +158,14 @@ contract AttacksTest is Protocols {
         c[5] = _pay(token, address(agg), amount);
 
         uint256 lenders = _totalHeldByLenders();
-        agg.borrow(token, amount, address(evil), abi.encode(c));
+        agg.borrow1(token, amount, address(evil), abi.encode(c));
         _assertAllRejected(address(evil));
         assertEq(_totalHeldByLenders(), lenders, "nothing moved");
         assertEq(usdc.balanceOf(address(evil)), 0);
     }
 
     function test_attack_callingTheAggregatorsCallbackDirectly() public {
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(token, 1000e6);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(token, 1000e6);
         (, bytes memory ctx) = _genuinePayload(legs, 1000e6, fee, "");
 
         // outside a loan
@@ -174,7 +179,7 @@ contract AttacksTest is Protocols {
         c[1] = _pay(token, address(agg), 1000e6);
         (, ctx) = _genuinePayload(legs, 1000e6, fee, abi.encode(c));
         c[0] = _call(address(agg), abi.encodeCall(agg.onLoan, (address(evil), ctx)), false);
-        agg.borrow(token, 1000e6, address(evil), abi.encode(c));
+        agg.borrow1(token, 1000e6, address(evil), abi.encode(c));
         assertEq(evil.results(0), abi.encodeWithSelector(FlashAggregator.NoActiveLoan.selector));
     }
 
@@ -192,8 +197,8 @@ contract AttacksTest is Protocols {
             false
         );
         // the pool's own balance check fails, so the strategy has repaid nothing
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 0, 1000e6));
-        agg.borrow(token, 1000e6, address(evil), abi.encode(c));
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, token, 0, 1000e6));
+        agg.borrow1(token, 1000e6, address(evil), abi.encode(c));
     }
 
     // =========================================================================
@@ -205,11 +210,11 @@ contract AttacksTest is Protocols {
             [address(agg), address(v2), address(morphoAdapter), token, pairU, vault2, mallory];
         for (uint256 i; i < targets.length; ++i) {
             vm.prank(mallory);
-            (bool ok,) = address(agg).call(abi.encodeCall(agg.borrow, (token, 1000e6, targets[i], "")));
+            (bool ok,) = address(agg).call(One.borrowCall(token, 1000e6, targets[i], ""));
             assertFalse(ok, "borrow with a non-strategy went through");
 
             vm.prank(mallory);
-            (ok,) = address(agg).call(abi.encodeCall(agg.borrow, (address(0), 1 ether, targets[i], "")));
+            (ok,) = address(agg).call(One.borrowCall(address(0), 1 ether, targets[i], ""));
             assertFalse(ok, "native borrow with a non-strategy went through");
         }
         assertEq(usdc.balanceOf(mallory), 0);
@@ -224,7 +229,7 @@ contract AttacksTest is Protocols {
         uint256 everything = agg.available(token);
         vm.prank(mallory);
         vm.expectRevert(bytes("not my loan"));
-        agg.borrow(token, everything, address(good), "");
+        agg.borrow1(token, everything, address(good), "");
         assertEq(usdc.balanceOf(address(good)), 50_000e6);
 
         good.go(token, 1_000_000e6); // its own loan works
@@ -234,11 +239,11 @@ contract AttacksTest is Protocols {
     function test_attack_strangerDrainsAnUnguardedStrategy() public {
         usdc.mint(address(strat), 50_000e6); // TestStrategy only checks msg.sender
         uint256 everything = agg.available(token);
-        uint256 fee = agg.quote(token, everything) - everything;
+        uint256 fee = agg.quote1(token, everything) - everything;
         assertGt(fee, 0);
 
         vm.prank(mallory);
-        agg.borrow(token, everything, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, everything, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(address(strat)), 50_000e6 - fee, "the victim paid the fees");
         assertEq(usdc.balanceOf(mallory), 0, "the stranger gained nothing, the lenders did");
     }
@@ -251,27 +256,27 @@ contract AttacksTest is Protocols {
         uint256 max = agg.available(token);
         uint256[4] memory huge = [type(uint256).max, type(uint256).max - 1, uint256(1) << 255, max + 1];
         for (uint256 i; i < huge.length; ++i) {
-            bytes memory expected = abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, huge[i], max);
+            bytes memory expected = abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, token, huge[i], max);
             vm.expectRevert(expected);
-            agg.borrow(token, huge[i], address(strat), "");
+            agg.borrow1(token, huge[i], address(strat), "");
             vm.expectRevert(expected);
-            agg.quote(token, huge[i]);
+            agg.quote1(token, huge[i]);
             vm.expectRevert(expected);
-            agg.plan(token, huge[i]);
+            agg.plan1(token, huge[i]);
             vm.expectRevert(expected);
-            agg.borrowWith(token, huge[i], address(strat), "", type(uint256).max, new address[](0));
+            agg.borrowWith1(token, huge[i], address(strat), "", type(uint256).max, new address[](0));
         }
         uint256 maxNative = agg.available(address(0));
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, type(uint256).max, maxNative)
+            abi.encodeWithSelector(FlashAggregator.NotEnoughLiquidity.selector, address(0), type(uint256).max, maxNative)
         );
-        agg.borrow(address(0), type(uint256).max, address(strat), "");
+        agg.borrow1(address(0), type(uint256).max, address(strat), "");
     }
 
     /// The smallest amounts and the amounts right at every tier boundary, where
     /// rounding and off-by-one mistakes live.
     function test_underflow_tinyAndBoundaryAmounts() public {
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(token, agg.available(token));
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(token, agg.available(token));
         uint256 lenders = _totalHeldByLenders();
         uint256 paid;
 
@@ -293,19 +298,19 @@ contract AttacksTest is Protocols {
     }
 
     function _honestLoan(uint256 amount) internal returns (uint256 fee) {
-        fee = agg.quote(token, amount) - amount;
+        fee = agg.quote1(token, amount) - amount;
         _fundStrategy(token, fee);
-        agg.borrow(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(token, amount, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(usdc.balanceOf(address(strat)), 0, "strategy paid exactly the fee");
     }
 
     function test_overflow_maxFeeEdges() public {
         // 0 is a real ceiling: fine while the loan is free, refused once it is not
-        agg.borrowWith(token, 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay), 0, new address[](0));
+        agg.borrowWith1(token, 1_000_000e6, address(strat), _data(TestStrategy.Mode.Repay), 0, new address[](0));
         uint256 everything = agg.available(token);
-        uint256 fee = agg.quote(token, everything) - everything;
-        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, fee, 0));
-        agg.borrowWith(token, everything, address(strat), "", 0, new address[](0));
+        uint256 fee = agg.quote1(token, everything) - everything;
+        vm.expectRevert(abi.encodeWithSelector(FlashAggregator.FeeAboveMax.selector, token, fee, 0));
+        agg.borrowWith1(token, everything, address(strat), "", 0, new address[](0));
     }
 
     /// A source reporting absurd numbers (the largest possible liquidity, a fee
@@ -313,7 +318,7 @@ contract AttacksTest is Protocols {
     /// or stop the honest sources from being used.
     function test_overflow_absurdSourceIsDroppedNotTrusted() public {
         uint256 honest = agg.available(token);
-        uint256 honestCost = agg.quote(token, honest);
+        uint256 honestCost = agg.quote1(token, honest);
 
         AbsurdAdapter absurd = new AbsurdAdapter(address(agg));
         vm.startPrank(owner);
@@ -322,14 +327,14 @@ contract AttacksTest is Protocols {
         vm.stopPrank();
 
         // its fee on any real amount is above the amount itself: dropped
-        assertEq(agg.quote(token, honest), honestCost);
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(token, honest);
+        assertEq(agg.quote1(token, honest), honestCost);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(token, honest);
         for (uint256 i; i < legs.length; ++i) assertTrue(legs[i].adapter != address(absurd));
         _honestLoan(honest);
 
         // asked for more than exists, the answer is still a clean error
         vm.expectRevert();
-        agg.quote(token, type(uint256).max);
+        agg.quote1(token, type(uint256).max);
     }
 
     // =========================================================================
@@ -342,13 +347,13 @@ contract AttacksTest is Protocols {
         address emptyMorpho = deployCode("Morpho.sol:Morpho", abi.encode(owner));
         _add(address(morphoAdapter), emptyMorpho);
         uint256 amount = agg.available(token);
-        (FlashAggregator.Leg[] memory legs,) = agg.plan(token, amount);
+        (FlashAggregator.Leg[] memory legs,) = agg.plan1(token, amount);
         uint256 legsBefore = legs.length;
 
         vm.prank(mallory);
         usdc.mint(emptyMorpho, 1); // the attack: 1 wei
 
-        (legs,) = agg.plan(token, amount + 1);
+        (legs,) = agg.plan1(token, amount + 1);
         assertEq(legs.length, legsBefore + 1, "the dust became a leg");
         _honestLoan(amount + 1); // annoying, but the loan still works
 
@@ -357,7 +362,7 @@ contract AttacksTest is Protocols {
         agg.setMinLiquidity(token, 100e6);
         assertEq(agg.minLiquidity(token), 100e6);
         assertEq(agg.available(token), withDust - 1, "dust no longer counted");
-        (legs,) = agg.plan(token, withDust - 1);
+        (legs,) = agg.plan1(token, withDust - 1);
         assertEq(legs.length, legsBefore);
         _honestLoan(withDust - 1);
     }
@@ -404,14 +409,14 @@ contract AttacksTest is Protocols {
         // native mode too: forced ETH can neither pay a strategy's debt nor get lost
         address pair = _v2Pair(address(weth1), 50 ether);
         _addV2(address(weth1), pair);
-        uint256 fee = agg.quote(address(0), 10 ether) - 10 ether;
+        uint256 fee = agg.quote1(address(0), 10 ether) - 10 ether;
         _fundStrategy(address(0), fee);
         vm.expectRevert(
-            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, 11 ether + fee - 1, 11 ether + fee)
+            abi.encodeWithSelector(FlashAggregator.StrategyDidNotRepay.selector, address(0), 11 ether + fee - 1, 11 ether + fee)
         );
-        agg.borrow(address(0), 10 ether, address(strat), _data(TestStrategy.Mode.Short));
+        agg.borrow1(address(0), 10 ether, address(strat), _data(TestStrategy.Mode.Short));
 
-        agg.borrow(address(0), 10 ether, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(0), 10 ether, address(strat), _data(TestStrategy.Mode.Repay));
         assertEq(address(agg).balance, 1 ether, "forced ETH untouched");
         assertEq(address(v2).balance, 1 ether);
     }
@@ -435,7 +440,7 @@ contract AttacksTest is Protocols {
             // called the way a contract with try/catch would, so the failure is swallowed
             (bool ok,) = address(evil).call(
                 abi.encodeCall(
-                    evil.run, (address(agg), abi.encodeCall(agg.borrow, (token, 1000e6, address(strat), _data(mode))))
+                    evil.run, (address(agg), One.borrowCall(token, 1000e6, address(strat), _data(mode)))
                 )
             );
             assertTrue(ok);
@@ -455,7 +460,7 @@ contract AttacksTest is Protocols {
         agg.addSource(address(other), address(morphoAdapter), address(twice), 0);
         vm.stopPrank();
 
-        agg.borrow(address(other), 400e18, address(strat), _data(TestStrategy.Mode.Repay));
+        agg.borrow1(address(other), 400e18, address(strat), _data(TestStrategy.Mode.Repay));
 
         assertFalse(twice.secondCallOk());
         assertEq(
@@ -484,18 +489,20 @@ contract AttacksTest is Protocols {
         vm.stopPrank();
 
         uint256 amount = 900e18; // Morpho, then the pair
-        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan(address(hook), amount);
+        (FlashAggregator.Leg[] memory legs, uint256 fee) = agg.plan1(address(hook), amount);
         assertEq(legs.length, 2);
         bytes memory stratData = _data(TestStrategy.Mode.Repay);
         hook.mint(address(strat), fee);
 
         // the exact context the aggregator is waiting for from each leg
         FlashAggregator.Loan memory loan =
-            FlashAggregator.Loan(address(this), address(strat), address(hook), amount, fee, legs, stratData);
+            FlashAggregator.Loan(
+            address(this), address(strat), One.a(address(hook)), One.u(amount), One.u(fee), legs, stratData
+        );
         bytes[5] memory payloads = [
             abi.encodeCall(agg.onLoan, (mallory, abi.encode(uint256(0), loan))),
             abi.encodeCall(agg.onLoan, (mallory, abi.encode(uint256(1), loan))),
-            abi.encodeCall(agg.borrow, (address(hook), 1e18, address(strat), stratData)),
+            One.borrowCall(address(hook), 1e18, address(strat), stratData),
             abi.encodeWithSignature("removeSource(address,address)", address(hook), pair),
             abi.encodeWithSignature("rescue(address,address,uint256)", address(hook), mallory, 1)
         ];
@@ -503,7 +510,7 @@ contract AttacksTest is Protocols {
         for (uint256 i; i < payloads.length; ++i) {
             uint256 snap = vm.snapshotState();
             hook.setHook(address(agg), payloads[i]);
-            agg.borrow(address(hook), amount, address(strat), stratData);
+            agg.borrow1(address(hook), amount, address(strat), stratData);
 
             assertGt(hook.hookCalls(), 5, "the hook ran on every transfer");
             assertEq(hook.hooksThatSucceeded(), 0, "a hook call got through");
@@ -531,7 +538,7 @@ contract AttacksTest is Protocols {
             address(morphoAdapter),
             abi.encodeWithSignature("onMorphoFlashLoan(uint256,bytes)", 1, abi.encode(address(hook), 1, 0, bytes("")))
         );
-        agg.borrow(address(hook), amount, address(strat), stratData);
+        agg.borrow1(address(hook), amount, address(strat), stratData);
         assertEq(hook.hooksThatSucceeded(), 0);
         assertEq(
             hook.hooksRevertedWith(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(hook))),
