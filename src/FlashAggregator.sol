@@ -66,10 +66,10 @@ interface IWETH {
 //   set it anywhere from 0 to 0.001% of the amount borrowed (MAX_AGGREGATOR_FEE)
 //   and never above. It is part of the `fees` the strategy is told to pay
 //   back, stays in this contract after the lenders are repaid, and leaves
-//   only through claimFees(), which only the owner can call.
+//   only through rescue(), which only the owner can call.
 //
 //   Anyone can call borrow(). Registry management, the fee, ownership,
-//   claimFees() and rescue() are owner-only.
+//   and rescue() are owner-only.
 //
 //   Read-only helpers (token = address(0) for the combined native book):
 //     quote(tokens, amounts)  — what you must pay back per token (amount + fees)
@@ -152,7 +152,6 @@ contract FlashAggregator is IFlashCore {
     event LegRepaid(uint256 i, address indexed lender, address indexed token, uint256 amount, uint256 fee);
     event Rescued(address indexed token, address indexed to, uint256 amount);
     event AggregatorFeeSet(uint256 fee);
-    event FeesClaimed(address indexed token, address indexed to, uint256 amount);
 
     error NotOwner();
     error Busy();
@@ -256,7 +255,7 @@ contract FlashAggregator is IFlashCore {
         _state = IDLE;
 
         // Whatever the adapters, lenders and strategy did, this contract must
-        // hold at least what it held before the loan (fees not yet claimed
+        // hold at least what it held before the loan (fees not yet taken out
         // included), plus its own fee on each token of this one.
         for (uint256 i; i < watched.length; ++i) {
             uint256 have = _balanceOf(watched[i]);
@@ -782,16 +781,6 @@ contract FlashAggregator is IFlashCore {
         emit AggregatorFeeSet(fee);
     }
 
-    /// Send the fees collected in `token` (address(0) = native ETH) to `to`.
-    /// Between loans the aggregator holds nothing else, so this is its whole
-    /// balance of that token.
-    function claimFees(address token, address to) external onlyOwner whenIdle returns (uint256 amount) {
-        if (to == address(0)) revert ZeroAddress();
-        amount = _balanceOf(token);
-        _pay(token, to, amount);
-        emit FeesClaimed(token, to, amount);
-    }
-
     // ---- ownership (two-step, so it can't be sent to a wrong address) -------
 
     function transferOwnership(address newOwner) external onlyOwner {
@@ -834,7 +823,7 @@ contract FlashAggregator is IFlashCore {
         return _sources[token].length;
     }
 
-    /// Pull stray funds out.
+    /// Take out what the aggregator holds: the fees it collected, and stray funds.
     ///   token = 0x0000000000000000000000000000000000000000  -> native coin (ETH)
     ///   token = any ERC20 address                         -> that token
     function rescue(address token, address to, uint256 amount) external onlyOwner whenIdle {

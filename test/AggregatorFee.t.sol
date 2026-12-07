@@ -12,7 +12,7 @@ import {One} from "./mocks/One.sol";
 using One for FlashAggregator;
 
 /// The aggregator's own fee: 0 by default, set by the owner, never above
-/// 0.001%, kept in the aggregator until the owner claims it, and out of reach
+/// 0.001%, kept in the aggregator until the owner takes it out with rescue(), and out of reach
 /// of everyone else — including a borrower who would like it to pay for
 /// their loan.
 ///
@@ -39,7 +39,7 @@ contract AggregatorFeeTest is Several {
     ScriptedStrategy internal evil;
 
     event AggregatorFeeSet(uint256 fee);
-    event FeesClaimed(address indexed token, address indexed to, uint256 amount);
+    event Rescued(address indexed token, address indexed to, uint256 amount);
 
     function setUp() public override {
         super.setUp();
@@ -311,73 +311,73 @@ contract AggregatorFeeTest is Several {
     }
 
     // =========================================================================
-    // Claiming: the owner, and only the owner
+    // Taking the fees out: the owner, and only the owner
     // =========================================================================
 
-    function test_claim_onlyOwner() public {
+    function test_withdraw_onlyOwner() public {
         (uint256 feeUsdc,,, uint256 feeEth) = _accrue();
         address[3] memory strangers = [mallory, alice, address(strat)];
         for (uint256 i; i < strangers.length; ++i) {
             vm.startPrank(strangers[i]);
             vm.expectRevert(FlashAggregator.NotOwner.selector);
-            agg.claimFees(c, strangers[i]);
-            vm.expectRevert(FlashAggregator.NotOwner.selector);
-            agg.claimFees(NATIVE, strangers[i]);
-            vm.expectRevert(FlashAggregator.NotOwner.selector);
             agg.rescue(c, strangers[i], 1);
+            vm.expectRevert(FlashAggregator.NotOwner.selector);
+            agg.rescue(NATIVE, strangers[i], 1);
             vm.stopPrank();
         }
         assertEq(_bal(c, address(agg)), feeUsdc);
         assertEq(address(agg).balance, feeEth);
     }
 
-    function test_claim_sendsEverythingWhereTheOwnerSays() public {
+    function test_withdraw_sendsEverythingWhereTheOwnerSays() public {
         (uint256 feeUsdc, uint256 feeUsdt, uint256 feeW1, uint256 feeEth) = _accrue();
 
         vm.startPrank(owner);
         vm.expectEmit(true, true, false, true, address(agg));
-        emit FeesClaimed(c, treasury, feeUsdc);
-        assertEq(agg.claimFees(c, treasury), feeUsdc);
-        assertEq(agg.claimFees(t, treasury), feeUsdt, "a USDT-style token too");
-        assertEq(agg.claimFees(w1, treasury), feeW1);
+        emit Rescued(c, treasury, feeUsdc);
+        agg.rescue(c, treasury, feeUsdc);
+        agg.rescue(t, treasury, feeUsdt); // a USDT-style token too
+        agg.rescue(w1, treasury, feeW1);
         vm.expectEmit(true, true, false, true, address(agg));
-        emit FeesClaimed(NATIVE, treasury, feeEth);
-        assertEq(agg.claimFees(NATIVE, treasury), feeEth);
+        emit Rescued(NATIVE, treasury, feeEth);
+        agg.rescue(NATIVE, treasury, feeEth);
 
         assertEq(_bal(c, treasury), feeUsdc);
         assertEq(_bal(t, treasury), feeUsdt);
         assertEq(_bal(w1, treasury), feeW1);
         assertEq(treasury.balance, feeEth);
         uint256[4] memory nothing;
-        _assertHeld(nothing, "everything was claimed");
+        _assertHeld(nothing, "everything was taken out");
 
-        assertEq(agg.claimFees(c, treasury), 0, "nothing to claim twice");
+        vm.expectRevert(); // nothing is left to take a second time
+        agg.rescue(c, treasury, 1);
         vm.expectRevert(FlashAggregator.ZeroAddress.selector);
-        agg.claimFees(c, address(0));
+        agg.rescue(c, address(0), 0);
         vm.stopPrank();
     }
 
-    function test_claim_theNewOwnerAfterAHandover() public {
+    function test_withdraw_theNewOwnerAfterAHandover() public {
         (uint256 feeUsdc,,,) = _accrue();
         vm.prank(owner);
         agg.transferOwnership(alice);
         // not hers until she accepts
         vm.prank(alice);
         vm.expectRevert(FlashAggregator.NotOwner.selector);
-        agg.claimFees(c, alice);
+        agg.rescue(c, alice, feeUsdc);
         vm.prank(alice);
         agg.acceptOwnership();
 
         vm.prank(owner);
         vm.expectRevert(FlashAggregator.NotOwner.selector);
-        agg.claimFees(c, owner);
+        agg.rescue(c, owner, feeUsdc);
         vm.prank(alice);
-        assertEq(agg.claimFees(c, alice), feeUsdc);
+        agg.rescue(c, alice, feeUsdc);
+        assertEq(_bal(c, alice), feeUsdc);
     }
 
     /// Not even the owner can move the fees, or change the rate, while a loan
     /// is running.
-    function test_claim_notWhileALoanIsOpen() public {
+    function test_withdraw_notWhileALoanIsOpen() public {
         _accrue();
         uint256[4] memory before = _held();
         vm.prank(owner);
@@ -388,8 +388,8 @@ contract AggregatorFeeTest is Several {
         uint256 owed = agg.quote1(c, 1_000e6);
         usdc.mint(address(evil), owed - 1_000e6);
         ScriptedStrategy.Call[] memory s = new ScriptedStrategy.Call[](5);
-        s[0] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.claimFees, (c, address(evil))), false);
-        s[1] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.claimFees, (NATIVE, address(evil))), false);
+        s[0] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (c, address(evil), 1)), false);
+        s[1] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (NATIVE, address(evil), 1)), false);
         s[2] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (c, address(evil), 1)), false);
         s[3] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.setAggregatorFee, (0)), false);
         s[4] = _send(c, owed);
@@ -513,7 +513,7 @@ contract AggregatorFeeTest is Several {
     }
 
     /// From inside a loan, with money in hand, every door is still closed:
-    /// claim, rescue, the rate, the adapters' callback, a second loan, and
+    /// rescue, the rate, the adapters' callback, a second loan, and
     /// pulling the tokens straight out.
     function test_attack_everyDoorFromInsideALoan() public {
         _accrue();
@@ -523,8 +523,8 @@ contract AggregatorFeeTest is Several {
         usdc.mint(address(evil), owed - amount);
 
         ScriptedStrategy.Call[] memory s = new ScriptedStrategy.Call[](10);
-        s[0] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.claimFees, (c, address(evil))), false);
-        s[1] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.claimFees, (NATIVE, address(evil))), false);
+        s[0] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (c, address(evil), 1)), false);
+        s[1] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (NATIVE, address(evil), 1)), false);
         s[2] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.rescue, (w1, address(evil), 1)), false);
         s[3] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.setAggregatorFee, (0)), false);
         s[4] = ScriptedStrategy.Call(address(agg), 0, abi.encodeCall(agg.onLoan, (address(evil), "")), false);
@@ -624,7 +624,7 @@ contract AggregatorFeeTest is Several {
                 // a stranger tries the owner's functions
                 vm.startPrank(mallory);
                 vm.expectRevert(FlashAggregator.NotOwner.selector);
-                agg.claimFees(coins[k], mallory);
+                agg.rescue(coins[k], mallory, 1);
                 vm.expectRevert(FlashAggregator.NotOwner.selector);
                 agg.setAggregatorFee(0);
                 vm.stopPrank();
@@ -632,11 +632,14 @@ contract AggregatorFeeTest is Several {
             _assertHeld(expected, "held = the fees of the loans that went through");
         }
 
-        // and all of it is the owner's to claim
+        // and all of it is the owner's to take out
         vm.startPrank(owner);
-        for (uint256 k; k < 4; ++k) assertEq(agg.claimFees(coins[k], treasury), expected[k]);
+        for (uint256 k; k < 4; ++k) {
+            agg.rescue(coins[k], treasury, expected[k]);
+            assertEq(_balance(coins[k], treasury), expected[k]);
+        }
         vm.stopPrank();
         uint256[4] memory nothing;
-        _assertHeld(nothing, "claimed");
+        _assertHeld(nothing, "taken out");
     }
 }

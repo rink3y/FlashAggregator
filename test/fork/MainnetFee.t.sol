@@ -114,7 +114,7 @@ contract MainnetFeeForkTest is MainnetBase {
         assertEq(agg.aggregatorFee(), MAX);
     }
 
-    function test_fork_fee_onlyTheOwnerClaims() public onFork {
+    function test_fork_fee_onlyTheOwnerTakesItOut() public onFork {
         _addAll();
         _setFee(MAX);
         (address[] memory tokens, uint256[] memory amounts) = _five();
@@ -123,7 +123,7 @@ contract MainnetFeeForkTest is MainnetBase {
         for (uint256 r; r < tokens.length; ++r) {
             vm.prank(mallory);
             vm.expectRevert(FlashAggregator.NotOwner.selector);
-            agg.claimFees(tokens[r], mallory);
+            agg.rescue(tokens[r], mallory, 1);
             vm.prank(alice);
             vm.expectRevert(FlashAggregator.NotOwner.selector);
             agg.rescue(tokens[r], alice, 1);
@@ -131,7 +131,7 @@ contract MainnetFeeForkTest is MainnetBase {
         for (uint256 r; r < tokens.length; ++r) {
             uint256 had = _bal(tokens[r], treasury);
             vm.prank(owner);
-            assertEq(agg.claimFees(tokens[r], treasury), own[r]);
+            agg.rescue(tokens[r], treasury, own[r]);
             assertEq(_bal(tokens[r], treasury), had + own[r], "real USDC, USDT, DAI, WETH and ETH all arrive");
             assertEq(_bal(tokens[r], address(agg)), 0);
         }
