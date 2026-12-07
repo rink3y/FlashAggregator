@@ -255,13 +255,33 @@ npm run forge -- create src/adapters/BancorV3Adapter.sol:BancorV3Adapter --rpc-u
 ```
 
 Also: `addSources(...)` (batch), `removeSource(token, lender)`, `removeToken(token)`,
-`setMinLiquidity(token, min)`, `transferOwnership(newOwner)` + `acceptOwnership()`,
-`rescue(token, to, amount)`.
+`setMinLiquidity(token, min)`, `setAggregatorFee(fee)`, `claimFees(token, to)`,
+`transferOwnership(newOwner)` + `acceptOwnership()`, `rescue(token, to, amount)`.
 
 `setMinLiquidity(token, min)` makes the aggregator ignore sources of `token` that can lend less than
 `min` right now. Every lender in a loan costs gas, and anyone can send 1 wei to an empty lender to
 make it join a loan. Set it to an amount not worth a lender's gas (for example 1 USDC = `1000000`).
 The default, 0, ignores nothing.
+
+### The aggregator's own fee
+
+Off by default. The owner can switch it on, anywhere from 0 to 0.001% of the amount borrowed, and
+never higher: the ceiling is a constant in the contract (`MAX_AGGREGATOR_FEE`), so no owner can
+raise it.
+
+```solidity
+aggregator.setAggregatorFee(1e13);          // 0.001%, the most there is. Scaled by 1e18; 0 = off
+aggregator.claimFees(USDC, treasury);       // send the USDC fees collected so far
+aggregator.claimFees(address(0), treasury); // and the native ETH ones
+```
+
+- It is charged on top of the lenders' fees and is part of the `fees` your strategy is told, of
+  `quote()` and of `maxFees`. A strategy needs no change. 0.001% of 1,000,000 USDC is 10 USDC.
+- It is taken in the coin that was borrowed (native ETH for a native loan), rounded down, and stays
+  in the aggregator until the owner calls `claimFees(token, to)`.
+- Only the owner can claim it, and not during a loan. Nobody else can move it, and a borrower cannot
+  count it towards a repayment: what the aggregator already holds is set aside before the strategy
+  runs, and the strategy must bring back everything borrowed plus the fees on top of it.
 
 ### Read-only helpers
 
@@ -410,6 +430,10 @@ Then deploy it with the aggregator's address and `addSource(...)`.
 - Funds sent to the aggregator or an adapter by anyone (tokens, ETH, ETH forced in with
   `selfdestruct`) change nothing: they stay put, no borrower can use them to repay, and the owner
   can recover them.
+- The aggregator's fee can never be set above 0.001%. The fees it holds leave only through
+  `claimFees` / `rescue`, both owner-only and closed while a loan runs. A borrower who repays less
+  by what the aggregator holds, by one unit, or who pays the lenders but not the aggregator, is
+  refused; so is one who tries the owner's functions, the callback or a second loan from inside.
 - A failed loan leaves no state behind; the next loan works.
 
 The contracts have not had a professional audit.
@@ -421,6 +445,7 @@ The contracts have not had a professional audit.
 | Unit | `test/FlashAggregator.t.sol`, `Admin.t.sol`, `Adapters.t.sol`, `MoreAdapters.t.sol`, `Deploy.t.sol` | every function and adapter, against the real Uniswap V2 / V3 / V4, Balancer V2 and Morpho code and local models of the rest |
 | Several tokens | `test/MultiToken.t.sol`, `MultiTokenProtocols.t.sol` | two, three, four, five and twelve tokens in one loan, with and without native ETH; one callback with everything in hand; exact fees and every lender repaid; a lender shared by two tokens is used for one only (real V3 pool, V2 pair, Balancer V2 Vault, Uniswap V4 PoolManager, Morpho), and the proof of why (the pool and the vaults refuse a second loan); order of the list decides who chooses first; per-token fee limits; skip for all tokens; duplicate tokens and bad lists refused; a strategy that is short on one token, keeps everything, or re-enters; random mixes |
 | Native ETH | `test/Native.t.sol` | native ETH straight from the lenders that hold it (the real Uniswap V4 PoolManager, models of PancakeSwap Infinity and Bancor V3), alone and mixed with unwrapped WETH in one loan; only the WETH part is unwrapped; a native lender that charges is ranked by its price and paid its fee in ETH; free ETH goes first when it covers the loan; a lender of ETH and of WETH is used once; with tokens and a WETH in the same loan; skip; no WETH registered at all; dust limit; a strategy one wei short or keeping everything; ETH lying in the aggregator or sent to an adapter; forged callbacks; the ten adapters that hold tokens only refuse native; random amounts |
+| Aggregator fee | `test/AggregatorFee.t.sol`, `test/fork/MainnetFee.t.sol` | the fee is 0 by default, owner-only, and refused above 0.001% for any value; it is exactly `amount x rate` rounded down, on top of the lenders' fees, in the quote, in what the strategy is told and against `maxFees`; kept in the coin borrowed (USDC, USDT, DAI, WETH, native ETH from a lender of ETH and from unwrapped WETH); only the owner claims, to the address they choose, and not while a loan is open; with fees held, a borrower short by all of them, half, or one unit is refused in tokens and in native ETH; paying the lenders but not the aggregator is refused; one token never covers another; every owner function, the callback, a second loan and `transferFrom` tried from inside a loan; random mixes of honest loans and cheats at random rates, the fees held always equal to the fees of the loans that went through; the same on Ethereum mainnet with the real tokens and lenders |
 | Attacks | `test/Attacks.t.sol` | what an account with no special rights can try: forged callbacks through the real lenders, repaying one loan with another, strategies that are not strategies, a lender that calls back twice, a token with transfer hooks, overflow and underflow at every boundary, dust and donation griefing, forced ETH |
 | Invariants | `test/Invariants.t.sol` | random sequences of loans of one token and of two to four tokens at once, abuse attempts, donations and forced ETH (8 properties, 3,200 random actions each per run), checking after every action that no lender, adapter or the aggregator lost anything (the lenders of native ETH included) and no forged call ever succeeded |
 | Mainnet | `test/fork/Mainnet.t.sol` | every adapter against the live contracts on Ethereum: 1 wei, an odd amount and the lender's whole balance, for WETH, USDC, USDT and DAI; all lenders of a token emptied in one loan; native ETH; strategies that really trade during the loan (on a skipped V2 pair, directly on Uniswap V4 while borrowing from it, through a V4 router with the PoolManager skipped); the Balancer V2 lock; random amounts |
@@ -523,3 +548,6 @@ asked what it can lend. Registering fewer, deeper lenders makes every loan cheap
 | Bancor V3 | straight, as ETH | 162k |
 | Balancer V2 | as WETH, unwrapped and wrapped again | 194k |
 | Morpho | as WETH, unwrapped and wrapped again | 226k |
+
+The aggregator's own fee costs almost no gas: the same 1M USDC loan on mainnet used 326,024 gas
+with the fee off and 326,348 with it on (the borrower holding a little USDC in both cases).

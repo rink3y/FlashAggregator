@@ -18,6 +18,9 @@ pragma solidity ^0.8.20;
 ///     Before returning, send amounts[i] + fees[i] native ETH to msg.sender, e.g.
 ///     (bool ok, ) = payable(msg.sender).call{value: amounts[i] + fees[i]}("");
 ///
+/// fees[i] is everything owed on top of amounts[i]: the lenders' fees plus the
+///     aggregator's own (at most 0.001% of the amount, and 0 unless its owner set one).
+///
 /// The fees are decided when the transaction runs, from whatever the cheapest
 ///     lenders charge at that moment. If your strategy pays them out of its own
 ///     balance, cap them: borrow with borrowWith(..., maxFees, skip), or

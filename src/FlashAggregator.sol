@@ -62,8 +62,14 @@ interface IWETH {
 //       listed in `skip` (for example the pools your strategy is about to trade
 //       on, which would otherwise be locked). Either list may be empty.
 //
-//   Anyone can call borrow(). Registry management, ownership and rescue() are
-//   owner-only.
+//   The aggregator's own fee: `aggregatorFee`, 0 by default. The owner can
+//   set it anywhere from 0 to 0.001% of the amount borrowed (MAX_AGGREGATOR_FEE)
+//   and never above. It is part of the `fees` the strategy is told to pay
+//   back, stays in this contract after the lenders are repaid, and leaves
+//   only through claimFees(), which only the owner can call.
+//
+//   Anyone can call borrow(). Registry management, the fee, ownership,
+//   claimFees() and rescue() are owner-only.
 //
 //   Read-only helpers (token = address(0) for the combined native book):
 //     quote(tokens, amounts)  — what you must pay back per token (amount + fees)
@@ -115,6 +121,12 @@ contract FlashAggregator is IFlashCore {
     address public owner;
     address public pendingOwner;
 
+    /// The most the aggregator can ever charge: 0.001% of the amount borrowed.
+    uint256 public constant MAX_AGGREGATOR_FEE = 1e13;
+    /// What it charges now, on top of the lenders' fees, per unit borrowed and
+    /// scaled by 1e18 like the lenders' rates (0.001% = 1e13). 0 = no fee.
+    uint256 public aggregatorFee;
+
     address[] private _tokens;
     mapping(address => TokenInfo) private _info;
     mapping(address => Source[]) private _sources;                 // token => sources
@@ -139,6 +151,8 @@ contract FlashAggregator is IFlashCore {
     event Borrowed(address indexed initiator, address indexed token, uint256 amount, uint256 totalFee, uint256 legs);
     event LegRepaid(uint256 i, address indexed lender, address indexed token, uint256 amount, uint256 fee);
     event Rescued(address indexed token, address indexed to, uint256 amount);
+    event AggregatorFeeSet(uint256 fee);
+    event FeesClaimed(address indexed token, address indexed to, uint256 amount);
 
     error NotOwner();
     error Busy();
@@ -161,6 +175,7 @@ contract FlashAggregator is IFlashCore {
     error StrategyDidNotRepay(address token, uint256 have, uint256 need);
     error BalanceDecreased(address token, uint256 have, uint256 need);
     error TransferFailed();
+    error AggregatorFeeTooHigh(uint256 fee, uint256 max);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -241,10 +256,13 @@ contract FlashAggregator is IFlashCore {
         _state = IDLE;
 
         // Whatever the adapters, lenders and strategy did, this contract must
-        // hold at least what it held before the loan.
+        // hold at least what it held before the loan (fees not yet claimed
+        // included), plus its own fee on each token of this one.
         for (uint256 i; i < watched.length; ++i) {
             uint256 have = _balanceOf(watched[i]);
-            if (have < held[i]) revert BalanceDecreased(watched[i], have, held[i]);
+            uint256 need = held[i];
+            if (i < n) need += _ownFee(amounts[i]); // the tokens asked for come first in `watched`
+            if (have < need) revert BalanceDecreased(watched[i], have, need);
         }
     }
 
@@ -455,7 +473,8 @@ contract FlashAggregator is IFlashCore {
     }
 
     /// The lenders a borrow would use right now, in the order they are opened,
-    /// with the amount and fee of each, and the total fee per token. Most
+    /// with the amount and fee of each, and the total fee per token (the
+    /// lenders' fees plus the aggregator's own). Most
     /// lenders are locked while a loan from them is open, so a strategy that
     /// wants to trade on one of them in the same transaction should check this
     /// first. legs[i].index says which entry of `tokens_` a leg is for.
@@ -500,6 +519,7 @@ contract FlashAggregator is IFlashCore {
             uint256 covered;
             (parts[r], fees[r], covered) = _fill(want[r], amounts[r], r, skip, parts);
             if (covered < amounts[r]) revert NotEnoughLiquidity(want[r], amounts[r], covered);
+            fees[r] += _ownFee(amounts[r]);
             total += parts[r].length;
         }
 
@@ -508,6 +528,12 @@ contract FlashAggregator is IFlashCore {
         for (uint256 r; r < n; ++r) {
             for (uint256 i; i < parts[r].length; ++i) legs[k++] = parts[r][i];
         }
+    }
+
+    /// The aggregator's own fee on `amount`, rounded down.
+    function _ownFee(uint256 amount) private view returns (uint256) {
+        uint256 rate = aggregatorFee;
+        return rate == 0 ? 0 : (amount * rate) / 1e18;
     }
 
     function _requireBorrowable(address token) private view {
@@ -744,6 +770,26 @@ contract FlashAggregator is IFlashCore {
         _sources[token].push(Source(lender, stored, adapter));
         _slot[token][lender] = _sources[token].length;
         emit SourceAdded(token, lender, adapter, stored);
+    }
+
+    // ---- the aggregator's own fee ---------------------------------------------
+
+    /// Set the aggregator's fee: 0 (none) up to MAX_AGGREGATOR_FEE (0.001%),
+    /// scaled by 1e18. Nobody, the owner included, can set more.
+    function setAggregatorFee(uint256 fee) external onlyOwner whenIdle {
+        if (fee > MAX_AGGREGATOR_FEE) revert AggregatorFeeTooHigh(fee, MAX_AGGREGATOR_FEE);
+        aggregatorFee = fee;
+        emit AggregatorFeeSet(fee);
+    }
+
+    /// Send the fees collected in `token` (address(0) = native ETH) to `to`.
+    /// Between loans the aggregator holds nothing else, so this is its whole
+    /// balance of that token.
+    function claimFees(address token, address to) external onlyOwner whenIdle returns (uint256 amount) {
+        if (to == address(0)) revert ZeroAddress();
+        amount = _balanceOf(token);
+        _pay(token, to, amount);
+        emit FeesClaimed(token, to, amount);
     }
 
     // ---- ownership (two-step, so it can't be sent to a wrong address) -------
