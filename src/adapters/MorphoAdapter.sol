@@ -10,6 +10,7 @@ interface IMorpho {
 
 /// Morpho Blue: the singleton lends anything it holds, for free.
 /// lender = the Morpho contract, param = unused (0).
+/// Also drives Lista's Moolah, a fork that only renamed the callback.
 contract MorphoAdapter is BaseAdapter {
     using SafeToken for address;
 
@@ -34,6 +35,14 @@ contract MorphoAdapter is BaseAdapter {
     }
 
     function onMorphoFlashLoan(uint256, bytes calldata data) external {
+        _onFlashLoan(data);
+    }
+
+    function onMoolahFlashLoan(uint256, bytes calldata data) external {
+        _onFlashLoan(data);
+    }
+
+    function _onFlashLoan(bytes calldata data) private {
         (address token, uint256 amount,, bytes memory ctx) = _begin(data);
         token.safeTransfer(core, amount);
         _handoff(address(this), ctx);

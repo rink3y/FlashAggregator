@@ -633,6 +633,26 @@ contract LenderLocksForkTest is ForkHarness {
         assertEq(IERC20Bal(USDC).balanceOf(MORPHO), held);
     }
 
+    address internal constant MOOLAH = 0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C;
+
+    /// Lista's Moolah, the Morpho fork on BNB Chain, has no lock either.
+    function test_fork_bsc_moolahLocksNothing() public {
+        if (!_start("BSC_RPC_URL")) return;
+        _token(BSC_USDT, false);
+        _approve(BSC_USDT, MOOLAH);
+        _add(BSC_USDT, morpho, MOOLAH, 0);
+        uint256 held = IERC20Bal(BSC_USDT).balanceOf(MOOLAH);
+        (bool ok,) = _during(
+            BSC_USDT,
+            10_000 ether,
+            _none(),
+            MOOLAH,
+            abi.encodeWithSignature("flashLoan(address,uint256,bytes)", BSC_USDT, 100 ether, "")
+        );
+        assertTrue(ok, "Moolah lends again inside its own loan");
+        assertEq(IERC20Bal(BSC_USDT).balanceOf(MOOLAH), held);
+    }
+
     /// Maker's flash mint refuses a second loan inside its own, and that is
     /// all it locks: it has no pools to trade on.
     function test_fork_ethereum_makerFlashLocksOnlyItsOwnLoans() public {

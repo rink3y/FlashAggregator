@@ -96,7 +96,7 @@ The core contract contains no protocol and no address. The owner adds everything
 | `BalancerV2Adapter` | the Vault | `0` | the protocol flash fee (0 on Ethereum) | Balancer V2 (Ethereum, Base, Arbitrum) |
 | `BalancerV3Adapter` | the Vault | `0` | free | Balancer V3 (Ethereum, Base, Arbitrum) |
 | `AaveV3Adapter` | the Pool | `0` | `FLASHLOAN_PREMIUM_TOTAL` | Aave V3 (Ethereum, Base, Arbitrum, BNB Chain); Spark (Ethereum) |
-| `MorphoAdapter` | the Morpho contract | `0` | free | Morpho Blue (Ethereum, Base) |
+| `MorphoAdapter` | the Morpho contract | `0` | free | Morpho Blue (Ethereum, Base); Lista Moolah (BNB Chain) |
 | `EulerV2Adapter` | the vault, one per token | `0` | free | Euler V2 (Ethereum) |
 | `BancorV3Adapter` | the BancorNetwork | `0` | Bancor's flash-loan fee for the token (0 in December 2026) | Bancor V3 (Ethereum), tokens and native ETH |
 | `ERC3156Adapter` | the lender | `0` | `flashFee()` | Maker's DAI flash mint, Aave's GHO flash minter (Ethereum) |
@@ -125,6 +125,8 @@ address a second time, for `address(0)`, and the aggregator lends that coin with
 - An Algebra pool: `AlgebraAdapter` with `param` 0. Camelot V3 is the one exception found. It is an
   older fork that charges a flat 0.01%, so use `param` 100. Given the wrong fee, the adapter
   reverts with `FeeTooHigh` or overpays the pool. It never takes the difference from anywhere else.
+- A Morpho Blue fork: `MorphoAdapter`. It answers Morpho's callback and the renamed one of Lista's
+  Moolah on BNB Chain, which held 208,000 WBNB, 87M USD1 and 22M lisUSD in December 2026.
 - Euler V2: every vault is its own lender, for its one token. Add the vaults you want.
 - Bancor V3: `BancorV3Adapter` takes the addresses of Bancor's network, vault and settings
   contracts in its constructor, because the network does not report them.
@@ -429,7 +431,7 @@ lender's address, so what you give up depends on how the protocol is built:
 | Balancer V2, Bancor V3 | the whole contract, every pool in it | the Vault / the network |
 | Uniswap V4, PancakeSwap Infinity | nothing, but the contract cannot be opened twice | nothing if your strategy calls it directly; the contract if you go through a router |
 | Balancer V3 | nothing, and the Vault can be opened again | nothing, even through Balancer's own Router |
-| Aave, Morpho | nothing | nothing |
+| Aave, Morpho, Lista Moolah | nothing | nothing |
 | Maker's flash mint (ERC-3156) | a second loan from it | nothing; it has no pools |
 
 A contract that holds every pool lends from one shared balance behind one lock, so it has no
@@ -546,7 +548,7 @@ Each of these has a test.
 | Locks | `test/fork/Locks.t.sol` | what each kind of lender locks while it lends, on its own chain |
 | Chain configs | `test/fork/Configs.t.sol` | the deploy script with each of the seven files in `config/` on a fork of its chain: every source registers, a second run sends nothing, and half of what the lenders hold of each token is borrowed in one loan |
 | Mainnet attacks | `test/fork/MainnetAttacks.t.sol` | the attacks above against the live contracts, plus taking extra from the open Uniswap V4 PoolManager and Balancer V3 Vault, and draining a free lender with its own flash loan |
-| Newer versions | `test/fork/NewerVersions.t.sol` | Slipstream and Shadow pools with moving fees, Algebra Integral, Equalizer, Velodrome V1, Euler V2, Bancor V3, GHO, and current deployments on Base, Arbitrum and BNB Chain |
+| Newer versions | `test/fork/NewerVersions.t.sol` | Slipstream and Shadow pools with moving fees, Algebra Integral, Equalizer, Velodrome V1, Euler V2, Bancor V3, GHO, Lista Moolah, and current deployments on Base, Arbitrum and BNB Chain |
 | Other chains | `test/fork/OtherChains.t.sol` | the Solidly, Algebra and PancakeSwap Infinity adapters on Base, Optimism, BNB Chain, Polygon and Arbitrum; a real fee change on Aerodrome |
 
 The tests do not cover your own chain and its pools, where a fork may differ from mainnet, or

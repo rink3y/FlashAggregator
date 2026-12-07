@@ -4,7 +4,7 @@ pragma solidity ^0.8.20;
 import {Protocols, IBalancerVaultLike, IFeesCollectorLike} from "./Protocols.t.sol";
 import {FlashAggregator} from "../src/FlashAggregator.sol";
 import {BaseAdapter} from "../src/adapters/BaseAdapter.sol";
-import {MockAavePool, MockAToken} from "./mocks/Lenders.sol";
+import {MockAavePool, MockAToken, MockMoolah} from "./mocks/Lenders.sol";
 import {TestStrategy} from "./mocks/TestStrategy.sol";
 import {One, OneLoanStrategy} from "./mocks/One.sol";
 
@@ -106,6 +106,26 @@ contract AdaptersTest is Protocols {
         }
         assertEq(usdt.balanceOf(morpho), 1_000_000e6);
         assertEq(usdt.balanceOf(address(strat)), 0);
+    }
+
+    // =========================================================================
+    // Lista Moolah (a Morpho fork that renamed the callback)
+    // =========================================================================
+
+    function test_moolah() public {
+        address moolah = address(new MockMoolah());
+        usdc.mint(moolah, 2_000_000e6);
+        _add(address(morphoAdapter), moolah);
+        assertEq(agg.available(token), 2_000_000e6);
+        _roundTrip(moolah, moolah, 2_000_000e6, 0);
+        assertEq(usdc.balanceOf(address(morphoAdapter)), 0);
+        assertEq(usdc.allowance(address(morphoAdapter), moolah), 0, "no approval left");
+    }
+
+    function test_moolah_callbackFromAStrangerIsRefused() public {
+        bytes memory payload = abi.encode(token, uint256(1000e6), uint256(0), bytes(""));
+        vm.expectRevert(abi.encodeWithSelector(BaseAdapter.UnexpectedCallback.selector, address(this)));
+        morphoAdapter.onMoolahFlashLoan(1000e6, payload);
     }
 
     // =========================================================================

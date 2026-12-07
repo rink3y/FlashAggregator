@@ -52,6 +52,12 @@
       "sources": [
         { "name": "Aave V3 Pool", "lender": "0x6807dc923806fE8Fd134338EABCA509979a7e0cB", "tokens": ["USDT", "WBNB"] }
       ]
+    },
+    "Morpho": {
+      "contract": "MorphoAdapter",
+      "sources": [
+        { "name": "Lista Moolah", "lender": "0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C", "tokens": ["USDT", "USDC", "WBNB"] }
+      ]
     }
   }
 }

@@ -8,6 +8,22 @@ interface IERC20Like {
 }
 
 // ---------------------------------------------------------------------------
+// Lista Moolah: Morpho Blue's flashLoan with the callback renamed.
+// ---------------------------------------------------------------------------
+interface IMoolahBorrower {
+    function onMoolahFlashLoan(uint256 assets, bytes calldata data) external;
+}
+
+contract MockMoolah {
+    function flashLoan(address token, uint256 assets, bytes calldata data) external {
+        require(assets != 0, "zero assets");
+        IERC20Like(token).transfer(msg.sender, assets);
+        IMoolahBorrower(msg.sender).onMoolahFlashLoan(assets, data);
+        IERC20Like(token).transferFrom(msg.sender, address(this), assets);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Aave V3 — mirrors FlashLoanLogic.executeFlashLoanSimple of @aave/core-v3:
 // validate the reserve, pay out of the aToken, call executeOperation, then
 // pull amount + premium from the receiver into the aToken.

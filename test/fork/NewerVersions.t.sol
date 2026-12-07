@@ -267,6 +267,24 @@ contract NewerVersionsForkTest is ForkHarness {
         _exercise("Aave V3 (BNB Chain): WBNB", WBNB, aave, BSC_AAVE_V3, 0, _aToken(BSC_AAVE_V3, WBNB));
     }
 
+    address internal constant BSC_USDC = 0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d;
+    address internal constant LISTA_MOOLAH = 0x8F73b65B4caAf64FBA2aF91cC5D4a2A1318E5D8C;
+
+    /// Lista's Moolah is Morpho Blue with the callback renamed: the Morpho
+    /// adapter borrows everything it holds, for free.
+    function test_fork_bsc_listaMoolah() public {
+        if (!_fork("BSC_RPC_URL")) return;
+        _token(WBNB, true);
+        _token(BSC_USDT, false);
+        _token(BSC_USDC, false);
+        _exercise("Lista Moolah: WBNB", WBNB, morpho, LISTA_MOOLAH, 0);
+        _exercise("Lista Moolah: USDT", BSC_USDT, morpho, LISTA_MOOLAH, 0);
+        _exercise("Lista Moolah: USDC", BSC_USDC, morpho, LISTA_MOOLAH, 0);
+
+        _add(WBNB, morpho, LISTA_MOOLAH, 0);
+        assertEq(agg.quote1(WBNB, 100_000 ether), 100_000 ether, "100,000 WBNB costs no fee");
+    }
+
     // =========================================================================
     // Sonic
     // =========================================================================
